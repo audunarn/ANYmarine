@@ -41,19 +41,20 @@ def window(tmp_path):
 
 @requires_qt
 @requires_solver
-def test_register_table_and_verified_display(window):
+def test_run_rao_prepares_calculates_and_displays(window, monkeypatch):
     from anymarine.native_inputs import NativeMechanicalInputs
     from anymarine.qtapp import rao_panel
     from anymarine.rao_report import _hash
     app, w, root, tmp_path = window
     panel = w._rao
-    assert not panel.table_button.isEnabled()
-    panel.register_case(str(tmp_path / 'spec.json'))
+    assert panel.table_button.isEnabled() and panel.table_button.text() == 'Run RAO'
+    monkeypatch.setattr(rao_panel.QFileDialog, 'getOpenFileName',
+                        lambda *a: (str(tmp_path / 'spec.json'), ''))
+    panel.table_button.click()
     wait(app, panel)
+    root = panel._run_root
     assert panel.case_path is not None and panel.case_path.exists(), panel.status.text()
-    assert panel.case_path.parent == (root / 'rao' / 'cases').resolve()
-    panel.start('rao-table')
-    wait(app, panel)
+    assert list((root / 'rao' / 'cases').glob('*.json'))
     assert panel.table is not None and panel.report is None, panel.status.text()
     assert 'FD table only' in panel.case_label.text() and 'DETACHED' not in panel.case_label.text()
     surge = panel.grid.cell('surge').series()
@@ -85,6 +86,107 @@ def test_register_table_and_verified_display(window):
     assert 'DETACHED' in panel.case_label.text()
     panel.register_case(str(tmp_path / 'spec.json'))                     # unsaved edits: refused
     assert 'Save the project first' in panel.status.text() and not panel.busy
+
+
+@requires_qt
+def test_run_rao_cancelled_input_dialog_does_not_launch(window, monkeypatch):
+    from anymarine.qtapp import rao_panel
+    app, w, root, tmp_path = window
+    monkeypatch.setattr(rao_panel.QFileDialog, 'getOpenFileName', lambda *a: ('', ''))
+    monkeypatch.setattr(w._rao, '_launch', lambda *a: pytest.fail('cancelled input dialog launched a process'))
+    w._rao.run_rao()
+    assert not w._rao.busy and w._rao._after_prepare is None
+
+
+@requires_qt
+def test_run_rao_snapshots_unsaved_inputs_without_save_prompt(window, monkeypatch):
+    from anymarine.qtapp import rao_panel
+    app, w, root, tmp_path = window
+    w._project_root = None
+    w._dirty = True
+    monkeypatch.setattr(w, '_save_project', lambda: pytest.fail('Run requested Save'))
+    monkeypatch.setattr(rao_panel.QFileDialog, 'getOpenFileName', lambda *a: ('', ''))
+    w._rao.run_rao()
+    assert w._project_root is None and w._dirty
+    assert (w._rao._run_root / 'project.json').exists()
+
+
+@requires_qt
+def test_snapshot_failure_does_not_launch_or_adopt_partial_inputs(window, monkeypatch):
+    from anymarine.persistence import ProjectSaveError
+    app, w, root, tmp_path = window
+    def fail(*args):
+        raise ProjectSaveError('snapshot write failed')
+    monkeypatch.setattr(ApplicationService, 'save', fail)
+    monkeypatch.setattr(w._rao, '_launch', lambda *a: pytest.fail('failed snapshot launched a process'))
+    w._rao.run_rao()
+    assert 'snapshot write failed' in w._rao.status.text()
+    assert w._rao._run_root is None and w._project_root == root
+
+
+@requires_qt
+@pytest.mark.parametrize('outcome', ['failure', 'cancel', 'start_failure', 'success'])
+def test_prepare_chains_only_on_success(window, monkeypatch, outcome):
+    from PySide6.QtCore import QProcess
+    app, w, root, tmp_path = window
+    panel = w._rao
+    class Child:
+        def readAllStandardOutput(self): return b''
+        def kill(self): pass
+    panel.process, panel._command = Child(), 'rao-prepare'
+    panel._pending_case = tmp_path / 'case.json'
+    panel._pending_case.write_text('{}')
+    panel._after_prepare = 'rao-table'
+    started = []
+    monkeypatch.setattr(panel, 'start', started.append)
+    if outcome == 'start_failure':
+        panel._error(QProcess.ProcessError.FailedToStart)
+    else:
+        if outcome == 'cancel':
+            panel.cancel()
+        panel._finished(2 if outcome == 'failure' else 0, QProcess.ExitStatus.NormalExit)
+    assert started == (['rao-table'] if outcome == 'success' else [])
+    assert panel._after_prepare is None and not panel.busy
+
+
+@requires_qt
+def test_toolbar_runs_rao_in_rao_workspace(window, monkeypatch):
+    app, w, root, tmp_path = window
+    calls = []
+    monkeypatch.setattr(w._rao, 'run_rao', lambda: calls.append('rao'))
+    monkeypatch.setattr(w, '_run_linear_job', lambda: calls.append('linear'))
+    w._set_mode('rao')
+    assert w._toolbar_run.text() == 'Run RAO'
+    w._toolbar_run.trigger()
+    w._set_mode('model')
+    w._toolbar_run.trigger()
+    assert calls == ['rao', 'linear']
+
+
+@requires_qt
+def test_run_rao_rebinds_declared_settings_from_unsaved_edits(window, monkeypatch):
+    from anymarine.rao_case import prepare_rao_case, write_case_artifact
+    from anymarine.hashing import input_hash
+    app, w, root, tmp_path = window
+    settings = spec(radiation_source='none')
+    features = dict(potential_flow=False, any_drag=False, current=False, links=True,
+                    mooring=False, mooring_taut=None, contact_branch_risk=False,
+                    small_motion=True, linearization_audited=True)
+    case = prepare_rao_case(settings, project_input_hash='a' * 64, features=features)
+    target = tmp_path / 'old-case.json'
+    write_case_artifact(case, target)
+    w._rao.case_path = target
+    w._dirty = True
+    calls = []
+    monkeypatch.setattr(w, '_save_project', lambda: pytest.fail('Run requested Save'))
+    monkeypatch.setattr(w._rao, '_launch', calls.append)
+    w._rao.run_rao()
+    assert w._dirty and len(calls) == 1
+    command = calls[0]
+    assert command[0] == 'rao-prepare' and w._rao._after_prepare == 'rao-table'
+    copied = json.loads(Path(command[command.index('--spec') + 1]).read_text())
+    assert copied == settings and target.exists()
+    assert case.project_input_hash != input_hash(w._project)
 
 
 def test_report_hash_binds_its_table():

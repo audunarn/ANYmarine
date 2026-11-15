@@ -107,7 +107,7 @@ def test_rao_graphs_tab_shows_an_empty_card_until_a_table_exists():
     panel = RaoPanel(SimpleNamespace(_project_root=None, _project=None, _dirty=False))
     panel.refresh_graphs()
     assert panel.graphs_stack.currentWidget() is panel.graphs_empty
-    assert 'Register case' in panel.graphs_empty.text()
+    assert 'Run RAO' in panel.graphs_empty.text()
     panel.table = TABLE
     panel._fill_graph_controls()
     assert panel.graphs_stack.currentWidget() is not panel.graphs_empty

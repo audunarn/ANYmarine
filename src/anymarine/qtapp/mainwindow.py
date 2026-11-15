@@ -782,6 +782,10 @@ class MainWindow(QMainWindow):
         if previous in self._context_pages and self._context_dock.isVisible():
             widths[previous] = self._context_dock.width()
         self._mode = mode
+        if hasattr(self, '_toolbar_run'):
+            label = 'Run RAO' if mode == 'rao' else 'Run linear development job'
+            self._toolbar_run.setText(label)
+            self._toolbar_run.setToolTip(label)
         self._mode_actions[mode].setChecked(True)
         if mode == 'scripts':
             if self._scripts_host is None:
@@ -886,7 +890,10 @@ class MainWindow(QMainWindow):
         calc.triggered.connect(lambda: self._waves.compute.click())
         add(calc, 'waves', 'Calculate the body disturbance for the current wave inputs', text_beside=True)
         self._action_rule(calc, 'effective', self._NEEDS_PROJECT)
-        add(self._actions['run'], 'run', self._actions['run'].text().replace('&', ''), text_beside=True)
+        self._toolbar_run = QAction('Run linear development job', self)
+        self._toolbar_run.triggered.connect(self._run_workspace_job)
+        add(self._toolbar_run, 'run', 'Run linear development job', text_beside=True)
+        self._action_rule(self._toolbar_run, 'project', self._NEEDS_PROJECT)
         add(self._actions['cancel'], 'stop', 'Cancel all jobs', text_beside=True)
         bar.addSeparator()
         add(self._actions['fit'], 'fit', 'Fit model to view (Ctrl+F)', text_beside=True)
@@ -1318,7 +1325,33 @@ class MainWindow(QMainWindow):
             candidates.append(Path(str(remembered)))
         return candidates
 
+    # Native ANYhydro refined-lid band (head sea; M1): reference_comparison.json, l01_refined_lid_coefficients.npz
+    # and its .binding.json live in one local folder. ANYMARINE_L01_REFERENCE_COMPARISON (the older prepared
+    # route) takes precedence; ANYMARINE_L01_REFINED_DIR overrides the default folder.
+    L01_NATIVE_DEFAULT = 'C:/ANYworkspaceWork/anymarine-evidence/l01-refined-lid-20261106'
+    # ANYhydro-only coefficients and binding ship with the application; the OrcaWave-derived reference comparison and
+    # mass extraction named in the binding stay local and are never packaged.
+    L01_NATIVE_COEFFICIENTS = Path(__file__).resolve().parents[1] / 'examples' / 'l01-refined-lid' / 'l01_refined_lid_coefficients.npz'
+
+    def _l01_native_folder(self) -> Path:
+        return Path(os.environ.get('ANYMARINE_L01_REFINED_DIR', self.L01_NATIVE_DEFAULT))
+
+    def _l01_native_dir(self):
+        if os.environ.get('ANYMARINE_L01_REFERENCE_COMPARISON'):
+            return None
+        folder = self._l01_native_folder()
+        return folder if (folder / 'reference_comparison.json').is_file() else None
+
+    def _is_l01_native(self, path) -> bool:
+        try:
+            return Path(path).resolve() == (self._l01_native_folder() / 'reference_comparison.json').resolve()
+        except OSError:
+            return False
+
     def _remember_l01_reference(self, path: Path) -> None:
+        # The setting is the older-prepared fallback: the native refined-lid file never replaces it.
+        if self._is_l01_native(path):
+            return
         from PySide6.QtCore import QSettings
         QSettings('ANYmarine', 'ANYmarine').setValue(self.L01_SETTING, str(path))
 
@@ -1346,7 +1379,9 @@ class MainWindow(QMainWindow):
         from ..study_examples import l01_study, l01_mass_properties
         from ..reference_comparison import load
         if not self._confirm_discard(): return
-        path = next((p for p in self._l01_reference_candidates() if p.is_file()), None)
+        native = self._l01_native_dir() if count == 1 and not moored else None
+        path = native / 'reference_comparison.json' if native else next(
+            (p for p in self._l01_reference_candidates() if p.is_file()), None)
         if path is None:
             chosen = self._ask_open_file('Open local L01 reference comparison', 'Reference comparison (*.json)')
             if not chosen: return
@@ -1357,7 +1392,7 @@ class MainWindow(QMainWindow):
         try:
             props = l01_mass_properties(extraction, load(path)['body']) if extraction.is_file() else None
             example = l01_study(path, count=count, moored=moored, mass_properties=props)
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             self._notify_warning('L01 study refused', str(error)); return
         self._remember_l01_reference(path)
         self._project_root = None
@@ -1365,11 +1400,27 @@ class MainWindow(QMainWindow):
         self._dirty = True
         self.setWindowTitle('ANYmarine — '+example.project.name+' (unsaved, unqualified)')
         if count == 1 and not moored:
-            self._rao.show_reference(example.reference)
-            self._reference_binding = (self._project, example.reference['artifact_hash'])
+            self._rao.reset_results()
+            self._reference_binding = None
+            from ..l01_rao import load_inputs
+            from ..hashing import input_hash
+            coefficients = Path(os.environ.get('ANYMARINE_L01_COEFFICIENTS', str(
+                self.L01_NATIVE_COEFFICIENTS if native
+                else extraction.parent.parent / 'l2_anyhydro_strip_lid.npz')))
+            try:
+                self._l01_rao_inputs = load_inputs(path, extraction, coefficients, input_hash(self._project))
+                self._rao.case_label.setText('L01 inputs ready. Press Run RAO; saving is optional.')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                self._l01_rao_problem = str(error)
+                self._diagnostics.appendPlainText(f'L01 RAO inputs unavailable: {error}')
+            self._rao.register_button.hide()
+            self._rao.run_button.hide()
         for note in example.notes: self._diagnostics.appendPlainText(note)
         if extraction.is_file(): self._diagnostics.appendPlainText('Full dry mass/CG inertia read from local extraction: '+str(extraction))
-        self._land_example('Jobs > Study run modes shows routes and requirements; loading does not run a calculation.')
+        self._land_example('Press Run RAO in the RAO workspace to calculate; saving is optional.'
+                           if count == 1 and not moored else
+                           'Jobs > Study run modes shows routes and requirements; loading does not run a calculation.',
+                           'rao' if count == 1 and not moored else 'model')
 
     def open_study_run_modes(self):
         from ..study_examples import run_modes
@@ -1428,7 +1479,25 @@ class MainWindow(QMainWindow):
         from ..reference_comparison import ReferenceComparisonError, load
         if not self._confirm_discard():
             return
-        path = next((p for p in self._l01_reference_candidates() if p.is_file()), None)
+        path, shown, refused = None, 'prepared comparison (environment variable, older or chosen file)', None
+        fallback_note = None
+        native = self._l01_native_dir()
+        if native:
+            try:
+                load(native / 'reference_comparison.json')
+                path, shown = native / 'reference_comparison.json', 'native refined-lid head-sea comparison'
+            except ReferenceComparisonError as error:
+                refused = f'Native refined-lid comparison refused ({error})'
+        if path is None:
+            # a refused native file is never retried as the fallback, whichever setting names it
+            path = next((p for p in self._l01_reference_candidates()
+                         if p.is_file() and not (refused and self._is_l01_native(p))), None)
+            if refused:
+                if path is None:
+                    self._notify_warning('L01 reference comparison', f'{refused}; there is no older prepared '
+                                         'comparison to show instead. Choose a comparison file next.')
+                else:
+                    fallback_note = refused
         if path is None:
             self._notify_info('L01 reference comparison',
                 'The L01 example uses licensed OrcaWave data that is not shipped with ANYmarine. Prepare '
@@ -1441,8 +1510,14 @@ class MainWindow(QMainWindow):
         try:
             data = load(path)
         except ReferenceComparisonError as error:
-            self._notify_warning('L01 reference comparison', str(error))
+            if fallback_note:
+                self._notify_warning('L01 reference comparison', f'{fallback_note}; the older prepared comparison '
+                                     f'{path.name} also failed ({error}). Nothing was loaded; the view is unchanged.')
+            else:
+                self._notify_warning('L01 reference comparison', f'{error} (nothing was loaded; the view is unchanged)')
             return
+        if fallback_note:
+            self._diagnostics.appendPlainText(f'{fallback_note}; showing the older prepared comparison {path.name} instead.')
         self._remember_l01_reference(path)
         body = data['body']
         mesh = BodyMesh(positions=tuple(tuple(p) for p in body['display_mesh']['positions']),
@@ -1460,12 +1535,12 @@ class MainWindow(QMainWindow):
         self._land_example('Next: compare OrcaWave and ANYhydro in the RAO graphs (this example opens in RAO mode).', 'rao')
         self.setWindowTitle(f"ANYmarine — {data['title']} (reference comparison, unqualified)")
         self.statusBar().showMessage('External reference comparison in RAO mode: one line per program; development, unqualified')
-        self._diagnostics.appendPlainText(f'Loaded reference comparison {path} (hash {data["artifact_hash"][:12]}). '
+        self._diagnostics.appendPlainText(f'Loaded reference comparison ({shown}) {path} (hash {data["artifact_hash"][:12]}). '
                                           'External programs; not an ANYmarine RAO case; unqualified.')
 
     def _start_rao_motion(self, request: dict) -> None:
         """Animate the vessel with one source's RAOs in the matching incident regular wave."""
-        from ..reference_comparison import motion_rao, water_depth
+        from ..reference_comparison import has_value, motion_rao, water_depth
         data = getattr(self._rao.reference_view, 'data', None)
         project = self._project
         # Only the vessel built for this reference comparison may move with its RAOs.
@@ -1474,6 +1549,10 @@ class MainWindow(QMainWindow):
                 or data['artifact_hash'] != binding[1] or len(project.bodies) != 1):
             self._rao.status.setText('Motion needs the reference comparison example loaded (File > Examples); '
                                      'its RAOs belong to that vessel only')
+            return
+        if not has_value(data, source=request['source'], period=request['period']):
+            self._rao.status.setText(f"Motion not started: {data['sources'][request['source']]['label']} has no value "
+                                     f"at {request['period']:g} s")
             return
         self._stop_rao_motion()
         waves = self._waves
@@ -1588,6 +1667,11 @@ class MainWindow(QMainWindow):
 
     def _set_project(self, project: ProjectModel) -> None:
         self._waves.reset()
+        self._l01_rao_inputs = None
+        self._l01_rao_problem = None
+        if getattr(self, '_rao', None) is not None:
+            self._rao.register_button.show()
+            self._rao.run_button.show()
         self._project = project
         if getattr(self, '_rao', None) is not None:
             self._rao.project_changed()
@@ -2354,6 +2438,12 @@ class MainWindow(QMainWindow):
             "Derived hydrodynamic inputs imported (ANYhydro derived operators; "
             "development source, unqualified - not a qualified marine analysis)"
         )
+
+    def _run_workspace_job(self) -> None:
+        if self._mode == 'rao':
+            self._rao.run_rao()
+        else:
+            self._run_linear_job()
 
     def _run_linear_job(self) -> None:
         """Create/load the labelled linear demo inputs and run a QProcess job.

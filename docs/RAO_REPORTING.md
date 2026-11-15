@@ -181,9 +181,35 @@ The category is derived from the inputs at case registration and cannot be chose
   and Amplitude or Phase. A source without data is disabled. Units follow OrcaWave: m/m,
   deg/m, kN/m, kN.m/m (Qt-free series in rao_view.py). The Details tab keeps the
   per-contribution force table for one exact table entry, the checks table and the
-  scope/verdict labels, with detached labelling after edits. A RAO menu has
-  Register case, Compute FD table (job), Run TD campaign (job), Export CSV and Reopen
-  report. The panel never computes.
+  scope/verdict labels, with detached labelling after edits. **Run RAO** in the panel
+  or the toolbar (in RAO mode) calculates the FD table and opens the verified graphs.
+  **L01 single vessel opens with an empty results workspace, ready in RAO mode. Run RAO uses its loaded local inputs,
+  calculates all six responses and displays the graphs without a file picker or Save
+  prompt.** It reuses retained ANYhydro / Capytaine BEM coefficients, not stored RAOs;
+  a fresh frequency-domain impedance solve uses the explicit body-origin mass,
+  restoring, external damping/stiffness and incident-wave excitation. No BEM rerun
+  or scientific qualification is implied. **Save RAO results…** is optional afterward;
+  the project remains unsaved until the user chooses Save. The saved JSON may be
+  reopened through Open saved RAOs…. Run output and saved results contain only the
+  freshly calculated ANYmarine source. Stored comparison curves and historical
+  comparison notes are excluded; original local comparison assets are preserved
+  separately for verification documents.
+
+  Licensed local coefficients are found beside the configured L01 mass extraction as
+  `l2_anyhydro_strip_lid.npz` (`ANYMARINE_L01_COEFFICIENTS` overrides the path). Its
+  separately prepared `.binding.json` sidecar binds exact coefficient, body extraction
+  and reference artifact hashes, environment, body origin, phasor, DOFs and unit-wave
+  basis. Wrong or missing bindings refuse the calculation; a matching grid alone
+  cannot establish vessel compatibility. Inputs changed after loading require a new
+  compatible coefficient binding, rather than silently reusing the original vessel.
+
+  General case preparation is also internal. Run exports current in-memory inputs to
+  a temporary execution snapshot without adopting a project folder or changing dirty
+  state. If no RAO settings are available for a general model, Run asks for a JSON
+  specification; **Load RAO inputs…** can load it in advance. Existing case settings
+  are rebound to current snapshot inputs in a new case artifact, preserving previous
+  evidence. **Run TD campaign** remains a separate general comparison action.
+  All numerical work stays in child processes.
 
 ## 5. Slices
 

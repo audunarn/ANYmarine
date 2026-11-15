@@ -12,8 +12,10 @@ import json
 import math
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from ..persistence import ProjectError
 
 from PySide6.QtCore import QPointF, QProcess, QRectF, QProcessEnvironment, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
@@ -273,10 +275,12 @@ class RaoAxes(QWidget):
         for i, item in enumerate(lines):
             painter.setPen(QPen(QColor(self.LINE_COLORS[i % len(self.LINE_COLORS)]), 1.4))
             points = [QPointF(fx(x), fy(y)) for x, y in zip(item.xs, item.ys)]
-            for a, b in zip(points, points[1:]):
-                painter.drawLine(a, b)
-            if len(points) == 1:
-                painter.drawEllipse(points[0], 2.5, 2.5)
+            for j, (a, b) in enumerate(zip(points, points[1:]), start=1):
+                if j not in item.breaks:
+                    painter.drawLine(a, b)
+            for j, point in enumerate(points):                 # a point with no line on either side stays visible
+                if (j == 0 or j in item.breaks) and (j == len(points) - 1 or j + 1 in item.breaks):
+                    painter.drawEllipse(point, 2.5, 2.5)
         for i, item in enumerate(markers):
             painter.setPen(QPen(QColor(self.MARKER_COLORS[i % len(self.MARKER_COLORS)]), 1.6))
             for x, y in zip(item.xs, item.ys):
@@ -373,25 +377,36 @@ class RaoPanel(QWidget):
         self.case = self.table = self.report = None
         self.case_path = None
         self._pending_case = self._pending_open = None
+        self._after_prepare = None
+        self._run_root = None
+        self._snapshot_hash = None
+        self._pending_l01 = None
+        self._cancelled = False
+        self._calculated_l01 = None
+        self._process_log = None
         self._command = None
         self._directory = None
         layout = QVBoxLayout(self)
-        self.register_button = QPushButton('Register case…')
-        self.table_button = QPushButton('FD table')
+        self.register_button = QPushButton('Load RAO inputs…')
+        self.table_button = QPushButton('Run RAO')
         self.run_button = QPushButton('Run TD campaign')
         self.open_button = QPushButton('Open results…')
         self.cancel_button = QPushButton('Cancel')
-        self.reference_button = QPushButton('Reference comparison…')
-        self.reference_button.setToolTip('Open an external reference comparison (e.g. OrcaWave vs ANYhydro RAOs)')
+        self.reference_button = QPushButton('Open saved RAOs…')
+        self.save_results_button = QPushButton('Save RAO results…')
+        self.save_results_button.setEnabled(False)
+        self.save_results_button.clicked.connect(self.save_calculated_results)
+        self.reference_button.setToolTip('Open a saved RAO result file')
         self.reference_view = None
-        self.register_button.setProperty('primary', True)
+        self.table_button.setProperty('primary', True)
+        self.table_button.setToolTip('Calculate frequency-domain RAOs and show the graphs')
         # Two columns keep the panel readable in a narrow context panel.
         buttons = QGridLayout()
-        for i, b in enumerate((self.register_button, self.open_button, self.table_button, self.run_button,
-                               self.cancel_button, self.reference_button)):
+        for i, b in enumerate((self.table_button, self.open_button, self.register_button, self.run_button,
+                               self.cancel_button, self.reference_button, self.save_results_button)):
             buttons.addWidget(b, i // 2, i % 2)
         layout.addLayout(buttons)
-        self.case_label = QLabel('No RAO case. Register one from a JSON specification (see docs/RAO_REPORTING.md).')
+        self.case_label = QLabel('Run RAO calculates the frequency-domain response. Load RAO inputs if needed.')
         self.case_label.setWordWrap(True)
         layout.addWidget(self.case_label)
         self.status = QLabel('')
@@ -404,7 +419,7 @@ class RaoPanel(QWidget):
         graphs_page_layout = QVBoxLayout(graphs_page)
         graphs_page_layout.setContentsMargins(0, 0, 0, 0)
         # Without a case there is nothing to select: one clear card replaces the selector grid and empty plots.
-        self.graphs_empty = QLabel('No RAO case yet. Use "Register case..." to start, or "Open results..." for finished results.')
+        self.graphs_empty = QLabel('Press Run RAO to calculate and show the graphs. If RAO inputs are missing, select a specification first. Open results… displays a previous calculation.')
         self.graphs_empty.setObjectName('EmptyState')
         self.graphs_empty.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.graphs_empty.setWordWrap(True)
@@ -480,7 +495,7 @@ class RaoPanel(QWidget):
         self.note.setProperty('role', 'hint')
         layout.addWidget(self.note)
         self.register_button.clicked.connect(lambda: self.register_case())
-        self.table_button.clicked.connect(lambda: self.start('rao-table'))
+        self.table_button.clicked.connect(self.run_rao)
         self.run_button.clicked.connect(lambda: self.start('rao-run'))
         self.open_button.clicked.connect(self.open_results_dialog)
         self.cancel_button.clicked.connect(self.cancel)
@@ -499,6 +514,11 @@ class RaoPanel(QWidget):
 
     # ------------------------------------------------------------- processes
     def _root(self):
+        if self._run_root is not None:
+            from ..hashing import input_hash
+            current = getattr(self.window, '_project', None)
+            if current is not None and input_hash(current) == self._snapshot_hash:
+                return self._run_root
         root = getattr(self.window, '_project_root', None)
         if root is None:
             raise RuntimeError('Save the project first: RAO artifacts live in <project>/rao/')
@@ -507,17 +527,94 @@ class RaoPanel(QWidget):
         return Path(root)
 
     def _enable(self):
-        for b in (self.register_button, self.open_button):
+        for b in (self.register_button, self.open_button, self.table_button):
             b.setEnabled(not self.busy)
-        for b in (self.table_button, self.run_button):
-            b.setEnabled(not self.busy and self.case_path is not None)
+        self.run_button.setEnabled(not self.busy and self.case_path is not None)
+        self.save_results_button.setEnabled(not self.busy and self._calculated_l01 is not None)
         self.cancel_button.setEnabled(self.busy)
 
-    def register_case(self, spec_path=None):
+    def run_rao(self):
+        """One action prepares missing inputs, calculates FD RAOs and opens the graphs."""
+        if self.busy:
+            return
+        if getattr(self.window, '_project', None) is None:
+            self.status.setText('Open or create a project before running RAOs.')
+            return
+        l01 = getattr(self.window, '_l01_rao_inputs', None)
+        if l01 is not None:
+            self._run_l01(l01)
+            return
+        problem = getattr(self.window, '_l01_rao_problem', None)
+        if problem:
+            self.status.setText(f'L01 RAO inputs unavailable: {problem}')
+            return
+        try:
+            # Export a private execution snapshot, without adopting a project folder
+            # or changing the user's dirty state. Save remains an explicit user action.
+            from ..services import ApplicationService
+            from ..hashing import input_hash
+            root = Path(tempfile.mkdtemp(prefix='anymarine-rao-'))
+            ApplicationService().save(self.window._project, root)
+            self._run_root = root
+            self._snapshot_hash = input_hash(self.window._project)
+            from ..rao_case import read_case_artifact
+            from ..hashing import input_hash
+            case = read_case_artifact(self.case_path) if self.case_path is not None else self.case
+            if case is not None and case.project_input_hash == input_hash(self.window._project) \
+                    and self.case_path is not None:
+                self.start('rao-table')
+            elif case is not None:
+                # Reuse declared settings, but bind a new artifact to the current saved inputs.
+                # The existing case and results remain immutable historical evidence.
+                spec = case.to_dict()
+                for key in ('schema_version', 'project_input_hash', 'features', 'category', 'scope', 'created_utc'):
+                    spec.pop(key, None)
+                directory = root / 'rao' / 'inputs'
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / f'inputs-{_stamp()}.json'
+                with path.open('x', encoding='utf-8') as stream:
+                    json.dump(spec, stream, indent=2)
+                self.register_case(path, after_prepare='rao-table')
+            else:
+                self.register_case(after_prepare='rao-table')
+        except (OSError, ValueError, RuntimeError, ProjectError) as error:
+            self.status.setText(f'RAO run refused: {error}')
+
+    def _run_l01(self, inputs):
+        from ..hashing import input_hash
+        if input_hash(self.window._project) != inputs['project_input_hash']:
+            self.status.setText('L01 inputs changed: reload the single-vessel example to use its bound coefficients.')
+            return
+        try:
+            folder = Path(tempfile.mkdtemp(prefix='anymarine-l01-rao-'))
+            snapshot = folder / 'inputs.json'
+            snapshot.write_text(json.dumps(inputs, allow_nan=False), encoding='utf-8')
+            self._pending_l01 = (folder / 'results.json', inputs['project_input_hash'], inputs['input_hash'])
+            self._launch(['l01-rao', '--input', str(snapshot), '--out', str(folder / 'results.json')])
+        except (OSError, ValueError) as error:
+            self._pending_l01 = None
+            self.status.setText(f'L01 RAO run refused: {error}')
+
+    def save_calculated_results(self):
+        if self._calculated_l01 is None or self.busy:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, 'Save calculated RAO results', 'l01-rao.json', 'JSON (*.json)')
+        if path:
+            try:
+                # Existing evidence is never silently overwritten.
+                with Path(path).open('x', encoding='utf-8') as stream:
+                    json.dump(self._calculated_l01, stream, indent=2, allow_nan=False)
+                self.status.setText(f'RAO results saved: {path}')
+            except (OSError, ValueError) as error:
+                self.status.setText(f'Could not save RAO results: {error}')
+
+    def register_case(self, spec_path=None, *, after_prepare=None):
+        if self.busy:
+            return
         try:
             root = self._root()
             if not spec_path:
-                spec_path, _ = QFileDialog.getOpenFileName(self, 'RAO case specification (JSON)', str(root),
+                spec_path, _ = QFileDialog.getOpenFileName(self, 'Load RAO inputs (JSON specification)', str(root),
                                                            'JSON (*.json)')
             if not spec_path:
                 return
@@ -530,11 +627,15 @@ class RaoPanel(QWidget):
                 raise ValueError('case artifacts stay inside <project>/rao/cases')
             cases.mkdir(parents=True, exist_ok=True)
             self._pending_case = target
+            self._after_prepare = after_prepare
             self._launch(['rao-prepare', '--project', str(root), '--spec', str(spec_path), '--out', str(target)])
         except (RuntimeError, OSError, ValueError, KeyError) as error:
-            self.status.setText(f'Register refused: {error}')
+            self._after_prepare = None
+            self.status.setText(f'RAO inputs refused: {error}')
 
     def start(self, command):
+        if self.busy:
+            return
         try:
             root = self._root()
             if self.case_path is None:
@@ -549,7 +650,9 @@ class RaoPanel(QWidget):
         process = QProcess(self)
         process.setProgram(sys.executable)
         # -P: the working directory is not prepended to sys.path, so it cannot shadow the package.
-        process.setArguments(['-P', '-X', 'utf8', '-m', 'anymarine.cli', *arguments])
+        module = 'anymarine.l01_rao' if arguments[0] == 'l01-rao' else 'anymarine.cli'
+        args = arguments[1:] if arguments[0] == 'l01-rao' else arguments
+        process.setArguments(['-P', '-X', 'utf8', '-m', module, *args])
         environment = QProcessEnvironment.systemEnvironment()
         # The child must import exactly what this process imported (a source checkout
         # started through run_gui.py extends sys.path without PYTHONPATH).
@@ -562,6 +665,9 @@ class RaoPanel(QWidget):
         process.finished.connect(self._finished)
         process.errorOccurred.connect(self._error)
         self.process, self._command = process, arguments[0]
+        self._cancelled = False
+        self._process_log = (self._pending_l01[0].parent / 'worker.log' if self._pending_l01 else
+                             self._run_root / f'{arguments[0]}-{_stamp()}.log' if self._run_root else None)
         self.status.setText(f'Running {arguments[0]} in a child process…')
         self._enable()
         process.start()
@@ -570,6 +676,12 @@ class RaoPanel(QWidget):
         if self.process is None:
             return
         text = bytes(self.process.readAllStandardOutput()).decode('utf-8', 'replace').strip()
+        if text and self._process_log is not None:
+            try:
+                with self._process_log.open('a', encoding='utf-8') as stream:
+                    stream.write(text + '\n')
+            except OSError:
+                pass
         if text:
             self.status.setText(text.splitlines()[-1])
 
@@ -577,6 +689,8 @@ class RaoPanel(QWidget):
         if error == QProcess.ProcessError.FailedToStart and self.process is not None:
             self.process = None
             self._pending_case = self._pending_open = None
+            self._after_prepare = None
+            self._pending_l01 = None
             self.status.setText(f'{self._command} could not start: {error.name}')
             self._enable()
 
@@ -586,18 +700,46 @@ class RaoPanel(QWidget):
         command = self._command
         self._output()
         self.process = None
-        ok = status == QProcess.ExitStatus.NormalExit and code in _SUCCESS.get(command, (0,))
+        ok = not self._cancelled and status == QProcess.ExitStatus.NormalExit and code in _SUCCESS.get(command, (0,))
         if ok and command == 'rao-prepare' and not (self._pending_case and self._pending_case.exists()):
             ok = False
         if not ok:
             self.status.setText(f'{command} failed (exit {code}, {status.name}); any evidence stays in its '
                                 f'output directory. {self.status.text()}')
             self._pending_case = self._pending_open = None
+            self._after_prepare = None
+            self._pending_l01 = None
             self._enable()
             return
-        if command == 'rao-prepare':
+        if command == 'l01-rao':
+            try:
+                from ..reference_comparison import load
+                from ..hashing import input_hash
+                path, expected, run_hash = self._pending_l01
+                data = load(path)
+                details = data['sources'][0]['details']
+                if details.get('project_input_hash') != expected or details.get('run_input_hash') != run_hash:
+                    raise ValueError('calculated RAOs do not match the submitted inputs')
+                if self.window._project is None or input_hash(self.window._project) != expected:
+                    raise ValueError('project changed during calculation; results retained at '+str(path))
+                self.show_reference(data)
+                self.reference_view.display_buttons['amplitude'].setChecked(True)
+                self._calculated_l01 = data
+                self.window._reference_binding = (self.window._project, data['artifact_hash'])
+                self.tabs.setTabText(self.tabs.indexOf(self.reference_view), 'RAO results')
+                self.reference_view.banner.setText('Calculated frequency-domain RAOs from imported ANYhydro coefficients. Development, unqualified.')
+                self.case_label.setText('L01 RAO calculation complete. Saving is optional.')
+                self.status.setText('RAOs calculated and displayed. Save RAO results… keeps a copy.')
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self.status.setText(f'Calculated RAOs refused: {error}')
+            self._pending_l01 = None
+        elif command == 'rao-prepare':
             self.case_path, self._pending_case = self._pending_case, None
-            self.case_label.setText(f'Case: {self.case_path.name}')
+            self.case_label.setText(f'RAO inputs ready: {self.case_path.name}')
+            next_command, self._after_prepare = self._after_prepare, None
+            if next_command is not None:
+                self.start(next_command)
+                return
         elif self._pending_open is not None:
             self.open_results(self._pending_open)
             self._pending_open = None
@@ -606,6 +748,8 @@ class RaoPanel(QWidget):
     def cancel(self):
         """Kill the child without blocking the GUI thread; ``finished`` resets the dock."""
         if self.process is not None:
+            self._after_prepare = None
+            self._cancelled = True
             self.process.kill()
             self.status.setText('Cancelling; partial evidence stays in the output directory.')
 
@@ -623,6 +767,7 @@ class RaoPanel(QWidget):
             self.status.setText(str(error))
             return
         self.case, self.table, self.report, self._directory = case, table, report, Path(directory)
+        self.case_path = self._directory / 'case.json'
         try:
             self.dof.blockSignals(True)
             self.point.blockSignals(True)
@@ -643,10 +788,11 @@ class RaoPanel(QWidget):
             self.status.setText(f'results could not be displayed: {error}')
             return
         self.results_loaded.emit(str(directory))
+        self._enable()
 
     def open_reference_dialog(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Open reference comparison', '',
-                                              'Reference comparison (*.json)')
+        path, _ = QFileDialog.getOpenFileName(self, 'Open saved RAOs', '',
+                                              'RAO results (*.json)')
         if path:
             self.open_reference(path)
 
@@ -662,6 +808,7 @@ class RaoPanel(QWidget):
         return True
 
     def show_reference(self, data) -> None:
+        self._calculated_l01 = None
         from .reference_view import ReferenceComparisonView
         if self.reference_view is None:
             self.reference_view = ReferenceComparisonView()
@@ -669,9 +816,28 @@ class RaoPanel(QWidget):
             self.reference_view.stop_requested.connect(self.reference_stop.emit)
             self.tabs.addTab(self.reference_view, 'Reference')
         self.reference_view.set_artifact(data)
+        from .reference_view import BANNER
+        calculated = len(data['sources']) == 1 and data['sources'][0]['program'] == 'ANYmarine'
+        self.reference_view.banner.setText('Calculated frequency-domain RAOs. Development, unqualified.' if calculated else BANNER)
+        self.tabs.setTabText(self.tabs.indexOf(self.reference_view), 'RAO results' if calculated else 'Reference')
         self.tabs.setCurrentWidget(self.reference_view)
         self.reference_changed.emit(data['artifact_hash'])
-        self.status.setText(f"Reference comparison: {data['title']} (external programs, unqualified)")
+        self.status.setText(f"{'RAO results' if calculated else 'Reference comparison'}: {data['title']} (unqualified)")
+        self._enable()
+
+    def reset_results(self):
+        """Start a new study with no previous curves or result selections."""
+        self.reference_stop.emit()
+        if self.reference_view is not None:
+            self.tabs.removeTab(self.tabs.indexOf(self.reference_view))
+            self.reference_view.deleteLater()
+            self.reference_view = None
+        self._calculated_l01 = None
+        self.case_path = None
+        self._clear()
+        self.tabs.setCurrentIndex(0)
+        self.status.clear()
+        self._enable()
 
     def _clear(self):
         self.case = self.table = self.report = self._directory = None
@@ -686,6 +852,12 @@ class RaoPanel(QWidget):
 
     def project_changed(self):
         """Recompute the detached label for the window's current project inputs."""
+        if self._calculated_l01 is not None:
+            from ..hashing import input_hash
+            expected = self._calculated_l01['sources'][0]['details']['project_input_hash']
+            current = getattr(self.window, '_project', None)
+            if current is None or input_hash(current) != expected:
+                self.case_label.setText('DETACHED: calculated L01 RAOs belong to previous project inputs.')
         if self.table is None:
             return
         current = getattr(self.window, '_project', None)
