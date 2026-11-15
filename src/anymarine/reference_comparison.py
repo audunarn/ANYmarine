@@ -13,6 +13,10 @@ SHA-256 of the canonical JSON of every other field.
 Optional per source: ``mean_drift`` = a list of ``{'label', 'method', 'values'}`` with
 ``values[heading][period] = [surge, sway, yaw]`` - the mean (zero-frequency) wave drift for unidirectional waves in
 N/m^2 and N.m/m^2 per unit wave amplitude squared, about the body origin. Artifacts without it stay valid.
+
+Optional per source: ``valid_periods`` = one bool per period. A source that exists only on part of the period grid
+(for example an interpolated reference) marks the other periods ``False``; their stored values are placeholders,
+never plotted or animated.
 """
 from __future__ import annotations
 
@@ -83,6 +87,39 @@ def write(data: dict, path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1, allow_nan=False), encoding='utf-8')
     return path
+
+
+def finite_number(value, what: str) -> float:
+    """A real JSON number as float; str, bool, None and non-finite values are refused."""
+    _require(_finite(value), f'{what} must be a finite number')
+    return float(value)
+
+
+def finite_array(value, shape: tuple, what: str) -> list:
+    """Nested list of floats with exactly *shape* (1 or 2 dims); every entry passes finite_number."""
+    if len(shape) == 1:
+        _require(isinstance(value, list) and len(value) == shape[0], f'{what} must have {shape[0]} entries')
+        return [finite_number(v, what) for v in value]
+    _require(isinstance(value, list) and len(value) == shape[0], f'{what} must have {shape[0]} rows')
+    return [finite_array(row, shape[1:], what) for row in value]
+
+
+def as_object(value, what: str) -> dict:
+    """Typed refusal unless *value* is a JSON object (never an AttributeError/TypeError later)."""
+    _require(isinstance(value, dict), f'{what} must be a JSON object')
+    return value
+
+
+def json_object(raw: bytes, what: str) -> dict:
+    """Decode bytes as one finite-number JSON object, or raise ReferenceComparisonError (a ValueError)."""
+    try:
+        value = json.loads(raw.decode('utf-8'), parse_constant=lambda name: (_ for _ in ()).throw(
+            ReferenceComparisonError(f'non-finite number {name} in {what}')))
+    except ReferenceComparisonError:
+        raise
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ReferenceComparisonError(f'{what} is not valid JSON: {error}') from error
+    return as_object(value, what)
 
 
 def load(path) -> dict:
@@ -156,6 +193,10 @@ def validate(data) -> None:
                 _require(isinstance(row, list) and len(row) == len(DOFS) and all(
                     isinstance(z, list) and len(z) == 2 and all(_finite(v) for v in z) for z in row),
                     'each RAO row needs six finite [re, im] pairs')
+        if 'valid_periods' in source:
+            mask = source['valid_periods']
+            _require(isinstance(mask, list) and len(mask) == len(periods) and all(type(v) is bool for v in mask)
+                     and any(mask), 'valid_periods needs one bool per period, at least one True')
         if 'mean_drift' in source:
             _validate_drift(source['mean_drift'], len(headings), len(periods))
 
@@ -192,7 +233,25 @@ def motion_rao(data: dict, *, source: int, heading: float, period: float) -> lis
     """Six complex displacement RAOs (m/m, rad/m) of one source at one heading and period."""
     h = data['headings_deg'].index(heading)
     p = data['periods_s'].index(period)
+    if not _valid(data['sources'][source], p):
+        raise ReferenceComparisonError('this source has no value at that period')
     return [complex(*z) for z in data['sources'][source]['raos'][h][p]]
+
+
+def _valid(source: dict, p: int) -> bool:
+    return source.get('valid_periods', [True] * (p + 1))[p]
+
+
+def has_value(data: dict, *, source: int, period: float) -> bool:
+    """False where a source is masked (``valid_periods``) at ``period``."""
+    return _valid(data['sources'][source], data['periods_s'].index(period))
+
+
+def _kept(source: dict, order: list) -> tuple:
+    """(kept period indices in plot order, positions where a masked period interrupts the line)."""
+    kept = [p for p in order if _valid(source, p)]
+    spans = {p: i for i, p in enumerate(order)}
+    return kept, tuple(i for i in range(1, len(kept)) if spans[kept[i]] != spans[kept[i - 1]] + 1)
 
 
 def pose(rao: list[complex], *, amplitude: float, omega: float, time: float):
@@ -226,10 +285,12 @@ def series(data: dict, *, heading: float, display: str = 'amplitude', x_axis: st
     for row in GRID:
         for dof in row:
             k = DOFS.index(dof)
-            out[dof] = [Series(source['label'], 'line', tuple(_x(omegas[p], x_axis) for p in order),
-                               tuple(_value(complex(*source['raos'][h][p][k]), dof, 'displacement', display)
-                                     for p in order))
-                        for source in data['sources']]
+            out[dof] = []
+            for source in data['sources']:
+                kept, breaks = _kept(source, order)
+                out[dof].append(Series(source['label'], 'line', tuple(_x(omegas[p], x_axis) for p in kept),
+                                       tuple(_value(complex(*source['raos'][h][p][k]), dof, 'displacement', display)
+                                             for p in kept), breaks))
     return out
 
 
@@ -243,6 +304,7 @@ def drift_series(data: dict, *, heading: float, x_axis: str = 'period') -> dict:
         for entry in source.get('mean_drift', ()):
             label = f"{source['label']} - {entry['label']}"
             for k, dof in enumerate(DRIFT_DOFS):
-                out[dof].append(Series(label, 'line', tuple(_x(omegas[p], x_axis) for p in order),
-                                       tuple(entry['values'][h][p][k] / 1000.0 for p in order)))
+                kept, breaks = _kept(source, order)
+                out[dof].append(Series(label, 'line', tuple(_x(omegas[p], x_axis) for p in kept),
+                                       tuple(entry['values'][h][p][k] / 1000.0 for p in kept), breaks))
     return out

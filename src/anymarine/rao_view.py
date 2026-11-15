@@ -35,6 +35,7 @@ class Series:
     kind: str          # 'line' (FD) or 'marker' (TD)
     xs: tuple
     ys: tuple
+    breaks: tuple = ()     # point indices that start a new line segment (no line from the previous point)
 
 
 def amplitude_label(a) -> str:

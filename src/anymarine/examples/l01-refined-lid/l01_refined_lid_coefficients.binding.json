@@ -1,0 +1,38 @@
+{
+  "schema": "anymarine_l01_coefficient_binding_v1",
+  "grid": "native_anyhydro_head_sea",
+  "coefficient_sha256": "bb217a67af787088f3f4d3981cc878cc25e3e0f338b5a2eda8e8b469bb555c54",
+  "extraction_sha256": "ef97f7771bc9fdf5ae60722ffcffc3aace8dd4fa7db3c40a371803b17bb9ddd4",
+  "reference_artifact_hash": "48ae5d9da42db525668a691e0a8f3c2b05327a371f214dd24221c9e8aae1eb6f",
+  "phasor": "exp(-i omega t)",
+  "rotation_center_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "environment": {
+    "water_depth_m": 100.0,
+    "water_density_kg_m3": 1025.0,
+    "g_m_s2": 9.81
+  },
+  "amplitude_basis": "unit incident wave amplitude",
+  "dofs": [
+    "surge",
+    "sway",
+    "heave",
+    "roll",
+    "pitch",
+    "yaw"
+  ],
+  "coefficient_program": "ANYhydro / Capytaine",
+  "recipe": "native_direct_owner_gf_6rad_1diff_internal_lid_v1",
+  "raw_sha256": "9efce1307d85fbf2950040391e96ba035af15f35a3308120c8cfa78dfa473906",
+  "request_hash": "26079802c7e46c6dece04c7cf40e756184712e2b825e140cd0e535c9d0fca452",
+  "audit_sha256": "03212ec82596963aa3c9ec4786e7f96f5570e7db419c8992b3dc5e079180d418",
+  "audit_status": "passed",
+  "new_bem_solves": 0,
+  "source_quadrature": "Gauss-Legendre 2",
+  "hull_panels": 2988,
+  "profile_hash": "10af8e0605c6fc96be16704ffe427d412254a69830a2c508c519de0bd12247e1",
+  "extraction_environment_note": "mass, inertia, restoring and external damping come from the OrcaWave extraction (g=9.80665); the BEM coefficients use g=9.81"
+}

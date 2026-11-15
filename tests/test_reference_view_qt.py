@@ -243,3 +243,102 @@ def test_mean_drift_display_appears_only_with_drift(qapp, window, tmp_path):
     assert 'mean drift far field: synthetic' in view.sources.text()
     view.display_buttons['amplitude'].setChecked(True)
     assert view.drift_note.isHidden() and len(view.grid.cell('roll').series()) == 2
+
+
+def _masked_window(window, tmp_path, monkeypatch):
+    data = synthetic(n_sources=2)
+    data['sources'][0]['valid_periods'] = [True, False, True]       # source 0 has no value at 8 s
+    from anymarine.reference_comparison import artifact_hash
+    data['artifact_hash'] = artifact_hash(data)
+    path = write(data, tmp_path / 'ref.json')
+    monkeypatch.setattr(window, '_l01_reference_candidates', lambda: [path])
+    window.load_l01_reference_example()
+    return window._rao.reference_view
+
+
+def test_motion_period_selector_offers_only_periods_the_source_has(qapp, window, tmp_path, monkeypatch):
+    view = _masked_window(window, tmp_path, monkeypatch)
+    periods = lambda: [view.motion_period.itemData(i) for i in range(view.motion_period.count())]
+    view.motion_source.setCurrentIndex(0)
+    assert periods() == [4.0, 12.0]
+    view.motion_source.setCurrentIndex(1)
+    assert periods() == [4.0, 8.0, 12.0]
+    view.motion_source.setCurrentIndex(0)
+    assert view.motion_period.currentData() in (4.0, 12.0)
+
+
+def test_masked_animation_request_is_reported_not_raised_and_keeps_running_motion(qapp, window, tmp_path, monkeypatch):
+    _masked_window(window, tmp_path, monkeypatch)
+    window._rao_motion = marker = object()                          # a running animation must survive the refusal
+    monkeypatch.setattr(window, '_stop_rao_motion', lambda: pytest.fail('refused request stopped the motion'))
+    window._start_rao_motion(dict(source=0, heading=0.0, period=8.0, amplitude=1.0))
+    assert 'no value' in window._rao.status.text()
+    assert window._rao_motion is marker
+
+
+def test_plot_widget_does_not_draw_a_line_across_a_break(qapp):
+    from anymarine.qtapp.rao_panel import RaoAxes
+    from anymarine.rao_view import Series
+
+    def line_pixels(breaks):
+        axes = RaoAxes()
+        axes.resize(300, 200)
+        axes.set_data('t', 'x', 'y', [Series('a', 'line', (1.0, 2.0, 3.0, 4.0), (1.0, 1.0, 1.0, 1.0), breaks)])
+        image = axes.grab().toImage()
+        def reddish(c):                                              # the line colour, also antialiased; axes are grey
+            return c.red() > c.green() + 40 and c.red() > c.blue() + 40
+        return sum(1 for x in range(image.width()) for y in range(image.height()) if reddish(image.pixelColor(x, y)))
+    assert line_pixels((2,)) < line_pixels(())
+
+
+def test_masked_series_reach_the_painter_without_a_bridging_line(qapp):
+    from anymarine.qtapp.rao_panel import RaoAxes
+    from anymarine.reference_comparison import artifact_hash, series
+
+    def line_pixels(mask):
+        data = synthetic(n_sources=1, periods=(4.0, 8.0, 12.0), headings=(0.0,))
+        for p in range(3):                                          # same value everywhere: a flat line
+            data['sources'][0]['raos'][0][p] = [[0.5, 0.0]] * 6
+        data['sources'][0]['valid_periods'] = mask
+        data['artifact_hash'] = artifact_hash(data)
+        axes = RaoAxes()
+        axes.resize(300, 200)
+        item = series(data, heading=0.0)['heave'][0]
+        axes.set_data('t', 'x', 'y', [item])
+        image = axes.grab().toImage()
+        reddish = lambda c: c.red() > c.green() + 40 and c.red() > c.blue() + 40
+        return sum(1 for x in range(image.width()) for y in range(image.height()) if reddish(image.pixelColor(x, y)))
+    assert line_pixels([True, False, True]) < line_pixels([True, True, True])
+    assert 0 < line_pixels([True, False, True]) <= 60               # two isolated end points, not an empty plot
+
+
+def _clusters(items):
+    """Number of separate coloured column groups an offscreen RaoAxes draws (antialiased fringe included)."""
+    from anymarine.qtapp.rao_panel import RaoAxes
+    axes = RaoAxes()
+    axes.resize(300, 200)
+    axes.set_data('t', 'x', 'y', items)
+    image = axes.grab().toImage()
+    reddish = lambda c: c.red() > c.green() + 40 and c.red() > c.blue() + 40
+    columns = [any(reddish(image.pixelColor(x, y)) for y in range(image.height())) for x in range(image.width())]
+    return sum(1 for i, on in enumerate(columns) if on and (i == 0 or not columns[i - 1]))
+
+
+@pytest.mark.parametrize('xs, breaks, groups', [
+    ((0.0, 20.0), (1,), 2),                          # mask [True, False, True]: two isolated points
+    ((0.0, 8.0, 10.0, 20.0), (1, 3), 3),             # point, a run of two, point
+    ((0.0, 2.0, 10.0, 12.0), (2,), 2),               # two runs of two
+    ((0.0, 10.0, 12.0), (1,), 2),                    # leading isolated point, then a run
+    ((0.0, 2.0, 12.0), (2,), 2),                     # a run, then a trailing isolated point
+    ((0.0, 5.0, 10.0), (), 1),                       # unbroken line
+    ((5.0,), (), 1),                                 # a single point
+])
+def test_every_valid_segment_is_visible_including_isolated_points(qapp, xs, breaks, groups):
+    from anymarine.rao_view import Series
+    assert _clusters([Series('a', 'line', xs, (1.0,) * len(xs), breaks)]) == groups
+
+
+def test_an_empty_series_draws_nothing_and_does_not_fail(qapp):
+    from anymarine.rao_view import Series
+    assert _clusters([Series('a', 'line', (), ())]) == 0
+    assert _clusters([Series('a', 'line', (), ()), Series('b', 'line', (0.0, 5.0), (1.0, 1.0))]) == 1

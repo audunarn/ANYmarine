@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from anymarine.reference_comparison import (ARTIFACT, DOFS, ReferenceComparisonError, artifact_hash, build,
-                                            drift_series, has_mean_drift, load, series, write)
+                                            drift_series, has_mean_drift, load, series, validate, write)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -407,3 +407,104 @@ def test_builder_refuses_drift_without_unidirectional_pairs(tmp_path):
                              str(tmp_path / 'extract'), '--title', 'T', '--out', str(tmp_path / 'ref.json')],
                             capture_output=True, text=True, cwd=ROOT)
     assert result.returncode != 0 and 'unidirectional' in (result.stderr + result.stdout)
+
+
+@pytest.mark.parametrize('mask', [[True], [True, True, 1], [False, False, False], 'yes'])
+def test_valid_periods_must_be_one_bool_per_period_with_a_true(mask):
+    data = synthetic(n_sources=1)
+    data['sources'][0]['valid_periods'] = mask
+    data['artifact_hash'] = artifact_hash(data)
+    with pytest.raises(ReferenceComparisonError, match='valid_periods'):
+        validate(data)
+
+
+def test_masked_periods_drop_out_of_series_and_drift():
+    data = synthetic(n_sources=1)
+    data['sources'][0]['valid_periods'] = [True, False, True]
+    data['sources'][0]['mean_drift'] = [dict(label='d', method='m', values=[[[1., 2., 3.]] * 3] * 2)]
+    data['artifact_hash'] = artifact_hash(data)
+    validate(data)
+    assert series(data, heading=0.0)['heave'][0].xs == (4.0, 12.0)
+    assert all(s.xs == (4.0, 12.0) for lines in drift_series(data, heading=0.0).values() for s in lines)
+
+
+def test_native_grid_tool_interpolates_inside_the_orcawave_range_only(tmp_path):
+    _write_extract(tmp_path / 'extract', [5.0, 10.0], [0.0, 90.0])
+    periods = np.array([4.0, 6.0, 8.0, 12.0])                      # 4 s and 12 s lie outside the run
+    np.savez(tmp_path / 'grid.npz', periods_s=periods, headings_deg=np.array([0.0]),
+             raos=np.ones((1, 4, 6), complex),
+             meta=json.dumps(dict(label='G', program='G', version='1', method='m', details=dict(water_depth_m=100.0))))
+    out = tmp_path / 'ref.json'
+    subprocess.run([sys.executable, str(ROOT / 'tools' / 'reference_comparison.py'), '--orcawave',
+                    str(tmp_path / 'extract'), '--source', str(tmp_path / 'grid.npz'), '--native-grid', '--title', 'T',
+                    '--out', str(out)], check=True, cwd=ROOT)
+    data = load(out)
+    assert data['periods_s'] == list(periods) and data['headings_deg'] == [0.0]
+    assert data['environment'] == {'water_depth_m': 100.0}
+    orca = data['sources'][0]
+    assert orca['valid_periods'] == [False, True, True, False] and orca['details']['interpolated'] is True
+    assert orca['raos'][0][1][0] == pytest.approx([1.0, -0.5])      # constant synthetic RAO stays constant
+
+
+def test_native_grid_tool_refuses_a_heading_the_orcawave_run_lacks(tmp_path):
+    _write_extract(tmp_path / 'extract', [5.0, 10.0], [90.0])
+    np.savez(tmp_path / 'grid.npz', periods_s=np.array([6.0]), headings_deg=np.array([0.0]), raos=np.ones((1, 1, 6), complex),
+             meta=json.dumps(dict(label='G', program='G', version='1', method='m')))
+    result = subprocess.run([sys.executable, str(ROOT / 'tools' / 'reference_comparison.py'), '--orcawave',
+                             str(tmp_path / 'extract'), '--source', str(tmp_path / 'grid.npz'), '--native-grid',
+                             '--title', 'T', '--out', str(tmp_path / 'r.json')], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode != 0 and 'no heading' in result.stderr
+
+
+def _masked(mask):
+    data = synthetic(n_sources=1)
+    data['sources'][0]['valid_periods'] = mask
+    data['artifact_hash'] = artifact_hash(data)
+    validate(data)
+    return data
+
+
+def test_plot_lines_split_at_masked_periods_instead_of_bridging_them():
+    gap = series(_masked([True, False, True]), heading=0.0)['heave'][0]
+    assert gap.xs == (4.0, 12.0) and gap.breaks == (1,)             # no line between 4 s and 12 s
+    assert series(_masked([True, True, False]), heading=0.0)['heave'][0].breaks == ()
+    assert series(_masked([False, True, True]), heading=0.0)['heave'][0].breaks == ()
+    edge = series(_masked([True, False, True]), heading=0.0, x_axis='frequency')['heave'][0]
+    assert edge.breaks == (1,) and list(edge.xs) == sorted(edge.xs)
+    data = _masked([True, False, True])
+    data['sources'][0]['mean_drift'] = [dict(label='d', method='m', values=[[[1., 2., 3.]] * 3] * 2)]
+    data['artifact_hash'] = artifact_hash(data)
+    assert all(s.breaks == (1,) for lines in drift_series(data, heading=0.0).values() for s in lines)
+
+
+def test_has_value_tells_which_periods_a_source_covers():
+    from anymarine.reference_comparison import has_value
+    data = _masked([True, False, True])
+    assert has_value(data, source=0, period=4.0) and not has_value(data, source=0, period=8.0)
+    assert has_value(synthetic(), source=0, period=8.0)
+
+
+def test_interpolation_is_complex_linear_in_omega_not_nearest_or_period_linear(tmp_path):
+    omega_o = 2 * np.pi / np.array([5.0, 7.0, 10.0])                # unequal spacing in omega and in period
+    periods_o = [5.0, 7.0, 10.0]
+    directory = tmp_path / 'extract'
+    _write_extract(directory, periods_o, [0.0])
+    ref = json.loads((directory / 'orcawave_reference.json').read_text())
+    dof = np.arange(1, 7)
+
+    def truth(w):                                                  # linear in omega, complex, DOF dependent
+        return (0.3 + 0.7 * w) * dof + 1j * (0.2 - 0.4 * w) * dof
+
+    ref['displacement_raos'] = [[[[float(z.real), float(z.imag)] for z in truth(w)] for w in omega_o]]
+    (directory / 'orcawave_reference.json').write_text(json.dumps(ref))
+    targets = np.array([5.5, 6.0, 8.0, 9.5])
+    np.savez(tmp_path / 'grid.npz', periods_s=targets, headings_deg=np.array([0.0]), raos=np.ones((1, 4, 6), complex),
+             meta=json.dumps(dict(label='G', program='G', version='1', method='m')))
+    out = tmp_path / 'ref.json'
+    subprocess.run([sys.executable, str(ROOT / 'tools' / 'reference_comparison.py'), '--orcawave', str(directory),
+                    '--source', str(tmp_path / 'grid.npz'), '--native-grid', '--title', 'T', '--out', str(out)],
+                   check=True, cwd=ROOT)
+    got = np.array(load(out)['sources'][0]['raos'])[0]               # [P][6][re, im], conjugated by the builder
+    got = got[..., 0] + 1j * got[..., 1]
+    expected = np.array([np.conj(truth(2 * np.pi / t)) for t in targets])
+    np.testing.assert_allclose(got, expected, rtol=1e-12)

@@ -15,6 +15,12 @@ Mean drift (optional): the OrcaWave extract's ``mean_drift`` block adds one drif
 carry ``mean_drift`` (H x P x 3 real: surge, sway, yaw in N/m^2 and N.m/m^2 per unit amplitude squared about the
 body origin) with ``mean_drift_meta`` (a JSON string with label and method).
 
+Native grid (``--native-grid``): the first ``--source`` defines the periods and headings instead of the OrcaWave
+grid (for example the head-sea-only 32-frequency ANYhydro band). The OrcaWave RAOs and drift are then linearly
+interpolated in omega on the complex values, only at periods inside the OrcaWave range and only at headings the
+OrcaWave run has; the source is flagged (``valid_periods``, details ``interpolated``) and nothing is extrapolated.
+The artifact water depth is the ``water_depth_m`` of that first source's details.
+
 The output may contain licensed third-party results: write it outside any repository.
 """
 from __future__ import annotations
@@ -228,6 +234,43 @@ def npz_source(path: Path, periods: list, headings: list) -> dict:
     return source
 
 
+def interpolate_orcawave(source: dict, periods_o: list, headings_o: list, periods: list, headings: list) -> dict:
+    """OrcaWave source on another period/heading grid: complex-linear in omega, no extrapolation, flagged."""
+    missing = [h for h in headings if float(h) not in [float(v) for v in headings_o]]
+    if missing:
+        raise SystemExit(f'OrcaWave run has no heading(s) {missing}')
+    omega_o = 2 * np.pi / np.asarray(periods_o, dtype=float)
+    order = np.argsort(omega_o)
+    omega = 2 * np.pi / np.asarray(periods, dtype=float)
+    valid = (omega >= omega_o.min()) & (omega <= omega_o.max())
+    if not valid.any():
+        raise SystemExit('no target period lies inside the OrcaWave period range')
+    hs = [[float(v) for v in headings_o].index(float(h)) for h in headings]
+    raos = np.asarray(source['raos'], dtype=float)            # [H][P][6][re, im]
+    out = np.zeros((len(headings), len(periods), 6, 2))
+    for i, h in enumerate(hs):
+        for k in range(6):
+            for part in range(2):
+                out[i, valid, k, part] = np.interp(omega[valid], omega_o[order], raos[h][order][:, k, part])
+    result = dict(source, raos=out.tolist(), valid_periods=[bool(v) for v in valid],
+                  method=source['method'] + '; interpolated (complex-linear in omega) onto the comparison grid',
+                  details=dict(source['details'], interpolated=True, interpolation='complex-linear in omega',
+                               orcawave_periods_s=[float(t) for t in periods_o],
+                               valid_period_range_s=[float(2 * np.pi / omega[valid].max()),
+                                                     float(2 * np.pi / omega[valid].min())]))
+    if 'mean_drift' in source:
+        drift = []
+        for entry in source['mean_drift']:
+            values = np.asarray(entry['values'], dtype=float)  # [H][P][3]
+            grid = np.zeros((len(headings), len(periods), 3))
+            for i, h in enumerate(hs):
+                for k in range(3):
+                    grid[i, valid, k] = np.interp(omega[valid], omega_o[order], values[h][order][:, k])
+            drift.append(dict(entry, values=grid.tolist()))
+        result['mean_drift'] = drift
+    return result
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--orcawave', required=True, type=Path)
@@ -235,9 +278,20 @@ def main(argv=None) -> None:
     parser.add_argument('--title', required=True)
     parser.add_argument('--body-name', default=None, help="display name (default: OrcaWave's body name)")
     parser.add_argument('--note', action='append', default=[])
+    parser.add_argument('--native-grid', action='store_true',
+                        help='take periods/headings/depth from the first --source; interpolate OrcaWave onto them')
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args(argv)
     body, reference, periods, headings, depth = orcawave_parts(args.orcawave, args.body_name)
+    if args.native_grid:
+        if not args.source:
+            raise SystemExit('--native-grid needs a --source that defines the grid')
+        first = np.load(args.source[0], allow_pickle=False)
+        periods_o, headings_o = periods, headings
+        periods = [float(v) for v in first['periods_s']]
+        headings = [float(v) for v in first['headings_deg']]
+        depth = json.loads(str(first['meta'])).get('details', {}).get('water_depth_m', depth)
+        reference = interpolate_orcawave(reference, periods_o, headings_o, periods, headings)
     sources = [reference] + [npz_source(path, periods, headings) for path in args.source]
     data = build(title=args.title, notes=args.note, body=body, periods_s=periods, headings_deg=headings,
                  sources=sources, environment=dict(water_depth_m=depth))

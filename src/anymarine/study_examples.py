@@ -122,7 +122,7 @@ def run_modes(project, *, reference_available=False):
                 'Run declared native inputs; installed ANYfeSolver validates admission.' if native and mass else
                 'Import full CG inertia in body axes and native inputs; mass alone does not define rigid mechanics.'),
         RunMode('rao','Frequency-domain / time-domain RAO study (configure)',bool(native and mass),
-                'Open RAO: register a bound case, produce an FD table or run its TD campaign. '
+                'Run RAO uses loaded inputs and displays the frequency-domain response without a Save prerequisite. '
                 'Physical loads, radiation and declared run limits must pass the existing case admission.'),
         RunMode('linear','Linear hydrodynamic response',linear,
                 'Run bound imported coefficients.' if linear else
@@ -142,12 +142,18 @@ def l01_mass_properties(extraction_path, reference_body):
     """
     import json
     import numpy as np
-    raw=json.loads(Path(extraction_path).read_text(encoding='utf-8'))['body']
-    m=float(raw['mass_kg']); cg=np.asarray(raw['centre_of_mass_m'],dtype=float)
+    from .reference_comparison import as_object, json_object
+    raw=as_object(json_object(Path(extraction_path).read_bytes(),'local mass extraction').get('body'),'local mass extraction body')
+    from .reference_comparison import finite_array, finite_number
+    try:
+        m=finite_number(raw['mass_kg'],'mass_kg'); cg=np.array(finite_array(raw['centre_of_mass_m'],(3,),'centre_of_mass_m'))
+        if m<=0: raise ValueError('mass_kg must be positive')
+        matrix=np.array(finite_array(raw['inertia_matrix_si'],(6,6),'inertia_matrix_si'))
+    except KeyError as error:
+        raise ValueError(f'local mass extraction lacks {error}') from error
     if m != float(reference_body['mass_kg']) or not np.allclose(
             cg,reference_body['centre_of_mass_m'],rtol=0.,atol=1e-12):
         raise ValueError('local mass extraction does not match reference vessel mass/CG')
-    matrix=np.asarray(raw['inertia_matrix_si'],dtype=float)
     skew=np.array(((0.,-cg[2],cg[1]),(cg[2],0.,-cg[0]),(-cg[1],cg[0],0.)))
     if (matrix.shape!=(6,6) or not np.isfinite(matrix).all()
             or not np.allclose(matrix,matrix.T,rtol=1e-12,atol=1e-6)

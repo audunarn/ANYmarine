@@ -32,6 +32,8 @@ if SOLVER_SRC.is_dir():
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ANYMARINE_VIEWER_BACKEND", "software")
+# Never pick up the local licensed refined-lid L01 folder unless a test sets it explicitly.
+os.environ.setdefault("ANYMARINE_L01_REFINED_DIR", str(REPO_ROOT / ".no-refined-l01-in-tests"))
 
 PYTEST = sys.executable
 

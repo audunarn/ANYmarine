@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFormLay
                                QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from .. import rao_view
-from ..reference_comparison import drift_series, has_mean_drift, series
+from ..reference_comparison import drift_series, has_mean_drift, has_value, series
 from .rao_panel import RaoGrid
 
 BANNER = ('External reference comparison - not an ANYmarine RAO case and not bound to the project. '
@@ -103,6 +103,7 @@ class ReferenceComparisonView(QWidget):
         self.sources.setProperty('role', 'hint')
         layout.addWidget(self.sources)
         self.heading.currentIndexChanged.connect(self.refresh)
+        self.motion_source.currentIndexChanged.connect(lambda *_: self._fill_motion_periods())
         self.x_axis.currentIndexChanged.connect(self.refresh)
         self.display_group.buttonToggled.connect(lambda *_: self.refresh())
 
@@ -117,11 +118,7 @@ class ReferenceComparisonView(QWidget):
         self.motion_source.clear()
         for index, source in enumerate(data['sources']):
             self.motion_source.addItem(source['label'], index)
-        self.motion_period.clear()
-        for period in sorted(data['periods_s']):
-            self.motion_period.addItem(f'{period:g} s', period)
-        nearest = min(data['periods_s'], key=lambda t: abs(t - 6.0))       # default: the period closest to 6 s
-        self.motion_period.setCurrentIndex(self.motion_period.findData(nearest))
+        self._fill_motion_periods()
         lines = []
         for source in data['sources']:
             details = ', '.join(f'{k}: {v}' for k, v in source['details'].items())
@@ -135,6 +132,20 @@ class ReferenceComparisonView(QWidget):
         if not drift and self.display_buttons['drift'].isChecked():
             self.display_buttons['amplitude'].setChecked(True)
         self.refresh()
+
+    def _fill_motion_periods(self) -> None:
+        """Only the periods the chosen source has a value for (a masked source is not offered the others)."""
+        data = self.data
+        if data is None or self.motion_source.currentIndex() < 0:
+            return
+        source = self.motion_source.currentData()
+        previous = self.motion_period.currentData()
+        periods = [t for t in sorted(data['periods_s']) if has_value(data, source=source, period=t)]
+        self.motion_period.clear()
+        for period in periods:
+            self.motion_period.addItem(f'{period:g} s', period)
+        nearest = previous if previous in periods else min(periods, key=lambda t: abs(t - 6.0))   # default: nearest 6 s
+        self.motion_period.setCurrentIndex(self.motion_period.findData(nearest))
 
     def _request_animation(self) -> None:
         if self.data is None or self.heading.currentIndex() < 0:
