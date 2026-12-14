@@ -239,6 +239,11 @@ out['mesh_profile']=data['mesh']
     import numpy as np
     view.animate.click()
     assert view.mode == "waves" and view.timer.isActive()
+    saved = d.response.copy()
+    view.height_slider.setValue(60)
+    assert view.wave_height.value() == 6 and view.timer.isActive()
+    view.reset_height.click()
+    assert view.wave_height.value() == 2 and view.height_slider.value() == 20
     view.slider.setValue(250)
     assert not view.timer.isActive()
     # Fixture RAO is 3+4i on every axis. A quarter period gives +4.
@@ -246,6 +251,19 @@ out['mesh_profile']=data['mesh']
         matrix = part.transform
         np.testing.assert_allclose(matrix[:3,:3]@view.centre+matrix[:3,3], view.centre+4)
     np.testing.assert_allclose(view.points[:,2], np.sin(view.phase), atol=1e-12)
+    view.wave_height.setValue(5)
+    assert not view.timer.isActive() and view.fraction == .25
+    np.testing.assert_allclose(view.points[:,2], 2.5*np.sin(view.phase), atol=1e-12)
+    assert "Heave +10.000 m" in view.offsets.text()
+    for part in view.parts.values():
+        matrix = part.transform
+        np.testing.assert_allclose(matrix[:3,:3]@view.centre+matrix[:3,3], view.centre+10)
+    view.height_slider.setValue(0)
+    assert not view.points[:,2].any()
+    for part in view.parts.values():
+        np.testing.assert_allclose(part.transform, np.eye(4))
+    np.testing.assert_array_equal(d.response, saved)
+    view.reset_height.click()
     view.slider.setValue(500)
     hull = view.parts["hull", "Hull"].transform
     np.testing.assert_allclose(hull[:3,:3]@view.centre+hull[:3,3], view.centre-3)
@@ -316,6 +334,10 @@ def test_linked_modes_and_project_isolation(window):
     assert pane.result and view.surface is not None
     window._set_mode("waves")
     old = view.points.copy()
+    view.wave_height.setValue(4)
+    np.testing.assert_allclose(view.points[:,2], 2*old[:,2])
+    assert view.motion is None
+    view.reset_height.click()
     view.heading.setCurrentIndex(1)
     assert pane.hydro.heading.currentData() == 135
     assert not np.allclose(old, view.points)

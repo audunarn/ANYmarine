@@ -1,7 +1,7 @@
 """Linked example modes. Never replace the user's mechanical project or saved results."""
 import numpy as np
 from PySide6.QtCore import QElapsedTimer, QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 from any3dview import MeshArrays, create_viewer
 from any3dview.qt import QtViewerHostAdapter
@@ -50,6 +50,32 @@ class LoadingViews(QWidget):
             self.period.addItem(f"{t} s", t)
         self.period.setCurrentIndex(len(PERIODS)//2)
         self.period.currentIndexChanged.connect(self.refresh)
+        self.height_controls = QWidget()
+        heights = QHBoxLayout(self.height_controls)
+        heights.setContentsMargins(0, 0, 0, 0)
+        self.wave_height = QDoubleSpinBox()
+        self.wave_height.setRange(0., 20.)
+        self.wave_height.setDecimals(1)
+        self.wave_height.setSingleStep(.5)
+        self.wave_height.setSuffix(" m")
+        self.wave_height.setValue(2.)
+        self.wave_height.setKeyboardTracking(False)
+        self.wave_height.setAccessibleName("Wave height in metres, crest to trough")
+        label = QLabel("Wave &height")
+        label.setBuddy(self.wave_height)
+        self.height_slider = QSlider(Qt.Orientation.Horizontal)
+        self.height_slider.setAccessibleName("Wave height in tenths of a metre")
+        self.height_slider.setRange(0, 200)
+        self.height_slider.setValue(20)
+        self.height_slider.setMinimumWidth(100)
+        self.height_slider.setMaximumWidth(300)
+        self.height_slider.valueChanged.connect(lambda ticks: self.wave_height.setValue(ticks/10))
+        self.wave_height.valueChanged.connect(self._scale_height)
+        self.reset_height = QPushButton("Reset to 2 m")
+        self.reset_height.clicked.connect(lambda: self.wave_height.setValue(2.))
+        self.height_controls.setToolTip("Crest to trough. Both waves and vessel motion use half the height as amplitude.")
+        for widget in (label, self.height_slider, self.wave_height, self.reset_height):
+            heights.addWidget(widget)
         self.play = QPushButton("Play waves")
         self.play.setCheckable(True)
         self.play.toggled.connect(self._play)
@@ -70,11 +96,14 @@ class LoadingViews(QWidget):
         self.slider.setAccessibleName("Wave cycle")
         self.quantity.addItems(["Amplitude", "Phase"])
         self.quantity.currentIndexChanged.connect(self._curves)
-        for widget in (self.heading, self.period, self.animate, self.play, self.fit, self.calculate, self.quantity):
+        for widget in (self.heading, self.period, self.height_controls, self.animate, self.fit, self.calculate, self.quantity):
             controls.addWidget(widget)
-        controls.addWidget(self.slider, 1)
         controls.addStretch()
         layout.addLayout(controls)
+        playback = QHBoxLayout()
+        playback.addWidget(self.play)
+        playback.addWidget(self.slider, 1)
+        layout.addLayout(playback)
         self.stack = QStackedWidget()
         self.viewer = create_viewer(self, window.viewer.backend_name, host=QtViewerHostAdapter())
         self.viewer.set_view(-70, 24)
@@ -103,6 +132,12 @@ class LoadingViews(QWidget):
         else:
             self.timer.stop()
 
+    def _scale_height(self, height):
+        with QSignalBlocker(self.height_slider):
+            self.height_slider.setValue(round(height*10))
+        if self.mode == "waves" and self.surface is not None:
+            self._frame(self.fraction)
+
     def _scrub(self, value):
         self.play.setChecked(False)
         if self.mode == "waves" and self.surface is not None:
@@ -119,11 +154,14 @@ class LoadingViews(QWidget):
         angle = 2*np.pi*fraction
         with QSignalBlocker(self.slider):
             self.slider.setValue(round(fraction*self.slider.maximum()))
-        self.points[:,2] = np.cos(self.phase-angle)
+        amplitude = self.wave_height.value()/2
+        profile = np.cos(self.phase-angle)
+        self.points[:,2] = amplitude*profile
         self.surface.update_positions(self.points)
-        self.surface.update_node_scalars(self.points[:,2].copy())
+        # Keep the fixed colour range centred on still water at every height.
+        self.surface.update_node_scalars(profile if amplitude else np.zeros_like(profile))
         if self.motion is not None:
-            transform, values = motion_frame(self.motion, self.centre, angle)
+            transform, values = motion_frame(self.motion, self.centre, angle, amplitude=amplitude)
             # All part vertices already include the loaded heel, trim and draught.
             for part in self.parts.values():
                 part.set_transform(transform)
@@ -184,6 +222,7 @@ class LoadingViews(QWidget):
         solved = result is not None and self.hydro.response is not None
         self.period.setVisible(waves or (rao and solved))
         self.animate.setVisible(rao and solved)
+        self.height_controls.setVisible(waves and result is not None)
         self.slider.setVisible(waves and result is not None)
         self.offsets.setVisible(waves and solved)
         self.play.setVisible(waves)
@@ -232,10 +271,10 @@ class LoadingViews(QWidget):
                 if self.hydro.response is not None:
                     self.motion = self.hydro.response[PERIODS.index(self.period.currentData())]
                     self.centre = body_frame(study, result, (max(xs)+min(xs))/2)[2]
-                    self.note.setText("Unit incident wave (1 m)   ·   Rigid motion about virtual G   ·   "
+                    self.note.setText("Linear response   ·   Rigid motion about virtual G   ·   "
                                       "True scale   ·   "+self.hydro.status.text())
                 else:
-                    self.note.setText("Incident wave only   ·   1 m amplitude   ·   "
+                    self.note.setText("Incident wave only   ·   "
                                       "Run Hydro & RAO for this heading to animate the vessel.")
                 self._play(False)
             self.surface = self.viewer.add_mesh_arrays(
