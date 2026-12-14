@@ -251,7 +251,14 @@ class Recipe3StabilityHost(QWidget):
  def __init__(self,service,parent=None,*,recorder=None):
   super().__init__(parent);self.service=service;self.recorder=recorder;self.reference=None;self._legacy=None;self.engineering_only=None
   layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
-  navigation=QHBoxLayout();self.back_button=QPushButton('← Reference barge (saved)');self.back_button.clicked.connect(lambda:self.tabs.setCurrentIndex(0));self.back_button.hide();navigation.addWidget(self.back_button);navigation.addStretch()
+  self.bulker=None
+  navigation=QHBoxLayout()
+  self.bulker_button=QPushButton('Training BULKER')
+  self.bulker_button.clicked.connect(self.open_bulker)
+  navigation.addWidget(self.bulker_button)
+  self.back_button=QPushButton('Saved studies && engineering')
+  self.back_button.clicked.connect(lambda:self.tabs.setCurrentIndex(0))
+  self.back_button.hide();navigation.addWidget(self.back_button);navigation.addStretch()
   self.legacy_button=QPushButton('Live analytical box →');self.legacy_button.setToolTip('Interactive tank loading on the analytical reference box: change fills, see draught and GM');self.legacy_button.setObjectName('studySwitch');self.legacy_button.clicked.connect(self.open_legacy_box);navigation.addWidget(self.legacy_button);layout.addLayout(navigation)
   self.tabs=QTabWidget();self.tabs.tabBar().hide();layout.addWidget(self.tabs)
   self.reference_page=QWidget();self.reference_layout=QVBoxLayout(self.reference_page);self.reference_layout.setContentsMargins(0,0,0,0);self.tabs.addTab(self.reference_page,'Stability')
@@ -296,11 +303,30 @@ class Recipe3StabilityHost(QWidget):
   self._show_reference(candidate)
   if self.recorder:self.recorder('Open recipe3 study',code,'success','')
  def _tab(self,index):
-  self.back_button.setVisible(index==1);self.legacy_button.setVisible(index==0)
+  self.back_button.setVisible(index!=0);self.legacy_button.setVisible(index!=1)
+  self.bulker_button.setVisible(index!=2)
   if index==1 and self._legacy is None:
    from .stability import StabilityHost
    self._legacy=StabilityHost(self.service,self,recorder=self.recorder);self.legacy_layout.addWidget(self._legacy)
+ def open_bulker(self):
+  if self.bulker is None:
+   if not hasattr(self.service,'training_bulker'):
+    self.bulker_button.hide()
+    return
+   from .bulker import BulkerPane
+   try:self.bulker=BulkerPane(self.service,self.recorder)
+   except ServiceError as error:
+    self.bulker_button.setText('Training BULKER unavailable')
+    self.bulker_button.setToolTip(str(error))
+    return
+   self.bulker_button.setText('Training BULKER')
+   self.bulker_button.setToolTip('')
+   self.tabs.addTab(self.bulker,'Training BULKER')
+  self.tabs.setCurrentWidget(self.bulker)
  def open_legacy_box(self):self.tabs.setCurrentIndex(1);self._tab(1)
  def shutdown(self):
+  if self.bulker and self.bulker.hydro and self.bulker.hydro.process is not None:
+   self.bulker.hydro.cancel()
+   return False
   if self.engineering_only is not None and not self.engineering_only.shutdown():return False
   return True if self.reference is None else self.reference.shutdown()

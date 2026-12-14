@@ -1,5 +1,79 @@
 # ANYstability in ANYmarine
 
+## Training BULKER
+
+Install a matching ANYstability wheel containing `anystability.reference.bulker`.
+**Ctrl+7** opens the five-hold example. Use **Saved studies & engineering** for
+the older workspace or **Live analytical box** to switch models. The examples
+retain separate in-memory states. The box save format does not store BULKER edits.
+
+Choose **Iron ore** or **Grain**, edit cargo in tonnes and ballast in percent.
+The table shows percent of the preset hold mass. The profile compares cargo
+volumes with full grain. It draws the same equivalent mass boxes used for
+inertia. They can overlap and do not represent structural bulkheads.
+The plan shows the full tank footprints shaded by fill. P and S mean port
+and starboard. Both projections scale independently to fit the display.
+The loading snapshot supplies the hull outlines, dimensions, names, centres
+and fills. An older owner without these inputs shows an update message.
+**Reset preset**
+resets only the selected case. **Calculate model** runs once and **Live model**
+opts in to recalculation on changes. A refused or edited load clears old results.
+
+The NAPA columns come from Henri Rautomäki (2022), appendices
+[1](https://www.theseus.fi/bitstream/handle/10024/786787/Rautomaki_Henri.pdf?isAllowed=y&sequence=2#page=62)
+and [2](https://www.theseus.fi/bitstream/handle/10024/786787/Rautomaki_Henri.pdf?isAllowed=y&sequence=2#page=73).
+**Weight check** replays the original aggregate cargo with the published KM.
+The editable model instead uses individual hold figures. These differ from the
+aggregate by 0.99 t for grain and about 0.10 m in cargo KG for ore. Its hull,
+ballast and partial-fill centres are illustrative. The deck and keel limit
+the GZ curve. The example cannot verify the published peak or regulatory criteria.
+
+### Hydro & RAO
+
+The local run requires ANYhydro 0.2.3 with Capytaine 3.0 and its dependencies.
+Use the matching ANYstability build with `bulker.loading_inertia`.
+**Auto · load model** updates the three radii in metres as you edit loads.
+Choose wave propagation from +X toward +Y (180° head seas) and click
+**Run ANYhydro + RAOs** again for each new condition. Changing loads clears
+the previous curves, cancels an active solve and clears manual overrides.
+
+The auto values describe body axes through the actual CG. They are displayed
+to three decimals. The worker independently rebuilds the complete unrounded
+tensor including products of inertia, checks it against the submitted record
+and rotates it into the spatial frame. The lightship density, equivalent cargo
+prisms, static ballast shapes and point service loads are teaching assumptions.
+The loading sheets alone cannot determine actual ship inertia. See the
+ANYstability Training BULKER notes for the assumptions. Use **Manual** only
+for separate loaded radii about principal axes aligned with the body axes.
+The run files retain either the automatic estimate or the manual inputs, and
+the result includes the 6 × 6 spatial mass matrix used by the solver.
+
+The worker recomputes analytical equilibrium, panels the inclined prism,
+verifies normals and checks displacement
+and buoyancy balance before solving. It runs the direct backend with
+one job and one thread at nine periods, 8–16 s, in deep water. It uses
+the declared buoyancy-only chart stiffness about virtual G. The constant
+free-surface approximation places effective gravity there, so it adds no
+further moment. The dry inertia stays at actual G and is transformed to the
+same reference, retaining translation–rotation coupling. Six global-axis
+responses at virtual G use exp(−iωt) and unit incident wave amplitude.
+Translations are m/m and rotations are rad/m in JSON, degrees/m on screen.
+Phase is in degrees. There is no mooring, viscous damping, cargo motion,
+forward speed or wave-current interaction.
+
+**Section fine** defaults to 3,200 wetted and 1,536 lid panels. The Section
+family keeps 32 longitudinal strips and refines across the beam and down the
+side with cosine spacing. Graded also refines along the length. The two
+3,584-panel options have different distributions. **Original** retains the
+640-panel grid for quick comparisons. Changing grids clears the active curves.
+Runs with at least 3,500 panels have a 360 s limit and smaller runs have 120 s.
+The dialog links to a unique temporary directory
+with inputs and logs, plus complex response JSON on success. Copy that folder
+to keep it. Cancellation and input changes invalidate displayed results.
+Always review reciprocity warnings. The nine samples do not resolve every
+peak. Even when the defects fall below 2%, check complex response changes
+across meshes, especially grain roll near 16 s. No vessel qualification is implied.
+
 ## Local-only setup
 
 Private recipe3 assets are NOT shipped in wheels or source distributions. A normal
@@ -37,7 +111,7 @@ A portable saved study contains private records: keep its directory private too.
 
 ## Retained Stability workspace
 
-Select **Stability / Ctrl+7** for the local reference study. This workspace uses
+Select **Saved studies & engineering** for the local reference study. This workspace uses
 its own header and actions; the unrelated project tree and wave toolbar are hidden
 and their previous visibility is restored when you leave Stability or Scripts.
 Opening a view, changing modes and selecting a stored condition never calculates.

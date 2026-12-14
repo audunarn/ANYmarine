@@ -799,6 +799,7 @@ class MainWindow(QMainWindow):
             if self._stability_host is None:
                 from .reference_barge import Recipe3StabilityHost
                 self._stability_host = Recipe3StabilityHost(self._service,self,recorder=self._record_stability_action)
+                self._stability_host.open_bulker()
                 self._central_stack.addWidget(self._stability_host)
             self._central_stack.setCurrentWidget(self._stability_host)
             self._context_dock.hide()
@@ -939,6 +940,9 @@ class MainWindow(QMainWindow):
         examples_menu.addSeparator()
         advanced_menu = examples_menu.addMenu('Advanced examples')
         self._advanced_examples_menu = advanced_menu
+        bulker_action = QAction("Load Training BULKER…", self)
+        bulker_action.triggered.connect(self.open_training_bulker)
+        advanced_menu.addAction(bulker_action)
         stability_action = QAction("ANYstability analytical box…", self)
         stability_action.triggered.connect(self.open_stability_example)
         advanced_menu.addAction(stability_action)
@@ -1237,6 +1241,10 @@ class MainWindow(QMainWindow):
     def _record_stability_action(self,action,source,outcome='success',error=''):
         if not self._stability_recording.record(action,source,outcome,error):
             self.statusBar().showMessage(self._stability_recording.warning)
+
+    def open_training_bulker(self):
+        self._set_mode('stability')
+        self._stability_host.open_bulker()
 
     def open_stability_example(self):
         """Focus the same retained study as Stability mode; never reload or solve."""

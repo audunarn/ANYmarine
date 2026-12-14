@@ -1,7 +1,7 @@
 """Optional ANYstability study bridge; no Qt or hydrostatic implementation.
 
 Studies use the owner's store, separately from an ANYmarine mechanical project.
-Only the analytical reference box is admitted by this workbench.
+The box store and the in-memory Training BULKER are separate reference routes.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -38,6 +38,19 @@ def _owner():
         raise StabilityIntegrationError(error.code, str(error)) from error
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise StabilityIntegrationError("STUDY_INVALID", str(error)) from error
+
+
+def training_bulker(case, holds_kg=None, ballast_fractions=None, *, allow_reference=False):
+    with _owner():
+        try:
+            owner = importlib.import_module("anystability.reference.bulker")
+        except ImportError as exc:
+            raise StabilityIntegrationError(
+                "PROVIDER_UNAVAILABLE", "Install an ANYstability wheel with the Training BULKER example."
+            ) from exc
+        study = owner.load(case, holds_kg, ballast_fractions)
+        preview = None if allow_reference is False else owner.calculate(study, allow_reference=allow_reference)
+        return study, preview
 
 
 def _project(api, inputs):

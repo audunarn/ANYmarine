@@ -8,9 +8,14 @@ The primary example menu contains L01, L01 × 2, spread-moored L01, a cylinder
 with a dipole heave plate, and a simple L01-based tank/stability study.
 See [example inputs, run modes and limits](docs/EXAMPLES.md).
 
-## Optional reference-barge Stability workspace
+## Training BULKER and optional reference barge
 
-With explicit local private-data configuration, select **Stability / Ctrl+7** for the current recipe3 reference barge, eight WB
+With the companion ANYstability wheel installed, **Stability / Ctrl+7** opens
+the [Training BULKER](docs/STABILITY.md#training-bulker). Compare iron ore and
+grain, edit five cargo holds and six ballast tanks, or open **Hydro & RAO**.
+This is an illustrative, unqualified hull.
+
+With explicit local private-data configuration, select **Saved studies & engineering** for the current recipe3 reference barge, eight WB
 tanks, saved calibration and five illustrative loading conditions. The default
 is saved coupled-equilibrium evidence; opening/selecting never solves. Portable
 save/reopen works without ANYgeometry. Explicit coupled Run uses a bounded child;

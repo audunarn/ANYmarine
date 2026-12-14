@@ -1,0 +1,389 @@
+"""Interactive teaching study. All mechanics belong to ANYstability."""
+from math import degrees
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
+    QHeaderView, QLabel, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from ..services import ServiceError
+
+INK = "#193851"
+TEAL = "#007c78"
+MUTED = "#526b80"
+CENTER = Qt.AlignmentFlag.AlignCenter
+STYLE = """
+QWidget#bulker {background:#f1f5f8;}
+QWidget#bulker QLabel {color:#193851;}
+QWidget#bulker QLabel#title {font-size:22px;font-weight:600;}
+QWidget#bulker QLabel#note {color:#526b80;}
+QWidget#bulker QFrame#card {background:white;border:1px solid #dbe4ec;border-radius:7px;}
+QWidget#bulker QLabel#metric {font-size:19px;font-weight:600;color:#006d69;}
+QWidget#bulker QPushButton#calculate {background:#006e69;color:white;padding:8px 17px;border-radius:5px;}
+QWidget#bulker QTableWidget {background:white;alternate-background-color:#f5f8fb;border:0;color:#193851;}
+QWidget#bulker QHeaderView::section {background:#e4edf4;color:#284760;border:0;padding:6px;}
+QWidget#bulker QDoubleSpinBox {background:#f1fbfa;color:#005b56;border:1px solid #a1c8c5;padding:3px;}
+"""
+
+
+def label(text, name="note"):
+    item = QLabel(text)
+    item.setObjectName(name)
+    return item
+
+
+def table(headers, n):
+    widget = QTableWidget(n, len(headers))
+    widget.setHorizontalHeaderLabels(headers)
+    widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    widget.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+    widget.verticalHeader().hide()
+    widget.verticalHeader().setDefaultSectionSize(32)
+    widget.setAlternatingRowColors(True)
+    widget.setShowGrid(False)
+    widget.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    widget.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+    return widget
+
+
+def row(widget, i, *fields):
+    for col, value in enumerate(fields):
+        if value is None:
+            continue
+        item = QTableWidgetItem(str(value))
+        if col:
+            item.setTextAlignment(CENTER)
+        widget.setItem(i, col, item)
+
+
+def draw_loading(p, bounds, geometry):
+    """Project the load model. Plan colour shows fill, not liquid extent."""
+    left = bounds.left()+14
+    width = bounds.width()-28
+    row_height = bounds.height()/2
+    for plan, (outline, boxes, title) in enumerate((
+        (geometry.profile, geometry.cargo, "Cargo profile   /   Equivalent loads · % of reference volume"),
+        (geometry.plan, geometry.ballast, "Ballast plan   /   Port above · darker means fuller"),
+    )):
+        xx, yy = zip(*outline)
+        top = bounds.top()+row_height*plan
+        dx = width/(max(xx)-min(xx))
+        dy = (row_height-34)/(max(yy)-min(yy))
+
+        def project(x, y):
+            return QPointF(left+(x-min(xx))*dx, top+25+(max(yy)-y)*dy)
+
+        p.setPen(QColor(MUTED))
+        p.drawText(QPointF(left, top+17), title)
+        p.drawText(QRectF(left, top, width, 23), Qt.AlignmentFlag.AlignRight |
+                   Qt.AlignmentFlag.AlignVCenter, "Bow →")
+        p.setBrush(QColor("#eef4f8"))
+        p.setPen(QPen(QColor(INK), 1.4))
+        p.drawPolygon(QPolygonF([project(*point) for point in outline]))
+        labels = []
+        for box in boxes:
+            load = box.load
+            x = load.x-box.length/2
+            if plan:
+                corner = project(x, load.y+box.width/2)
+                rect = QRectF(corner.x(), corner.y(), box.length*dx, box.width*dy)
+                p.fillRect(rect, QColor("#c7dce6"))
+                shade = QColor(TEAL)
+                shade.setAlphaF(box.fraction)
+                p.fillRect(rect, shade)
+            else:
+                floor = load.z-box.filled_height/2
+                corner = project(x, floor+box.height)
+                rect = QRectF(corner.x(), corner.y(), box.length*dx, box.height*dy)
+                p.fillRect(rect, QColor(255, 246, 231, 145))
+                p.fillRect(QRectF(rect.left(), rect.bottom()-box.filled_height*dy,
+                                  rect.width(), box.filled_height*dy), QColor(237, 178, 92, 185))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(MUTED), .8))
+            p.drawRect(rect)
+            labels.append((rect, box))
+        # Equivalent mass envelopes may overlap. Draw labels above every fill.
+        for rect, box in labels:
+            p.setPen(QColor("white" if plan and box.fraction > .6 else INK))
+            pct = f"{box.fraction:.0%}"
+            for text in (box.load.name+"\n"+pct, box.load.name+"  "+pct, pct):
+                size = p.fontMetrics().boundingRect(rect.toRect(), CENTER, text)
+                if size.width()+4 <= rect.width() and size.height() <= rect.height():
+                    p.drawText(rect, CENTER, text)
+                    break
+
+
+class Drawing(QWidget):
+    def __init__(self, pane, chart=False):
+        super().__init__()
+        self.pane, self.chart = pane, chart
+        self.setMinimumHeight(170 if chart else 198)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.fillRect(self.rect(), QColor("white"))
+            painter.setFont(QFont("Segoe UI", 9))
+            if self.chart:
+                self._curve(painter)
+            elif self.pane.geometry is not None:
+                draw_loading(painter, QRectF(self.rect()), self.pane.geometry)
+            else:
+                painter.drawText(self.rect(), CENTER, "Update ANYstability to view loading geometry")
+        finally:
+            painter.end()
+
+    def _curve(self, p):
+        p.setPen(QColor(INK))
+        p.drawText(12, 18, "Restoring arm GZ (m)   ·   fixed trim")
+        result = self.pane.result
+        if not result or len(result.gz) < 2:
+            p.drawText(self.rect(), CENTER, "No calculated curve")
+            return
+        points = [(degrees(a), z) for a,z in result.gz]
+        scale = max(.01, max(abs(z) for _,z in points))
+        limit = max(abs(a) for a,_ in points)
+        x0, y0 = self.width()/2+14, self.height()/2
+        dx, dy = (self.width()-80)/2/limit, (self.height()-65)/2/scale
+        for v in (-scale, 0., scale):
+            y = y0-v*dy
+            p.setPen(QColor("#d8e3ea"))
+            p.drawLine(QPointF(50, y), QPointF(self.width()-15, y))
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(0, y-10, 50, 20), CENTER, f"{v:.2f}")
+        p.drawLine(QPointF(x0, 28), QPointF(x0, self.height()-28))
+        for a in (-limit, 0, limit):
+            p.drawText(QRectF(x0+a*dx-23, self.height()-24, 46, 20), CENTER, f"{a:.0f}°")
+        curve = QPainterPath()
+        for i,(a,z) in enumerate(points):
+            (curve.lineTo if i else curve.moveTo)(x0+a*dx, y0-z*dy)
+        p.setPen(QPen(QColor(TEAL), 2.5))
+        p.drawPath(curve)
+
+
+class BulkerPane(QScrollArea):
+    def __init__(self, service, recorder=None):
+        super().__init__()
+        self.service, self.recorder = service, recorder
+        study, _ = service.training_bulker("ore")
+        self.study, self.result = study, None
+        self.geometry = None
+        self.saved = {}
+        self.hydro = None
+        self.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("bulker")
+        body.setStyleSheet(STYLE)
+        self.setWidget(body)
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(9)
+        top = QHBoxLayout()
+        top.addWidget(label("Training BULKER", "title"))
+        self.case = QComboBox()
+        self.case.addItem("Iron ore", "ore")
+        self.case.addItem("Grain", "grain")
+        self.case.setMinimumWidth(125)
+        top.addWidget(self.case)
+        self.reset = QPushButton("Reset preset")
+        top.addWidget(self.reset)
+        top.addStretch()
+        self.live = QCheckBox("Live model")
+        self.run = QPushButton("Calculate model")
+        self.run.setObjectName("calculate")
+        self.hydro_button = QPushButton("Hydro && RAO…")
+        self.hydro_button.clicked.connect(self.open_hydro)
+        for control in (self.live, self.run, self.hydro_button):
+            top.addWidget(control)
+        outer.addLayout(top)
+        outer.addWidget(label("Illustrative hull and ballast  ·  NAPA training loads  ·  "
+                              "Positive trim by bow, heel to starboard  ·  Teaching use only"))
+        strip = QHBoxLayout()
+        self.metrics = []
+        for title in ("Cargo  /  t", "Displacement  /  t", "KG  /  m", "Draught  /  m",
+                      "Trim  /  m", "Heel  /  °", "GM corrected  /  m"):
+            card = QFrame()
+            card.setObjectName("card")
+            layout = QVBoxLayout(card)
+            layout.addWidget(label(title))
+            item = label("—", "metric")
+            self.metrics.append(item)
+            layout.addWidget(item)
+            strip.addWidget(card, 1)
+        outer.addLayout(strip)
+        columns = QGridLayout()
+        self.ship = Drawing(self)
+        self.plot = Drawing(self, True)
+        columns.addWidget(self.ship, 0, 0)
+        columns.addWidget(self.plot, 0, 1)
+        left, right = QTabWidget(), QTabWidget()
+        columns.addWidget(left, 1, 0)
+        columns.addWidget(right, 1, 1)
+        columns.setColumnStretch(0, 6)
+        columns.setColumnStretch(1, 5)
+        columns.setRowStretch(0, 4)
+        columns.setRowStretch(1, 6)
+        left.setMinimumSize(510, 305)
+        right.setMinimumSize(420, 305)
+        outer.addLayout(columns, 1)
+        self.cargo = table(["Hold", "Load (t)", "Preset mass %", "LCG (m)", "KG (m)"], len(study.holds))
+        self.cargo.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.cargo.setColumnWidth(1, 123)
+        self.tanks = table(["Tank", "Fill %", "Mass (t)", "TCG (m)", "FSM (t·m)"], len(study.ballast))
+        self.fixed = table(["Component", "Mass (t)", "LCG (m)", "KG (m)", "FSM (t·m)"], len(study.fixed))
+        left.addTab(self.cargo, "Cargo holds")
+        left.addTab(self.tanks, "Ballast")
+        left.addTab(self.fixed, "Fixed loads")
+        self.inputs = []
+        for widget in (self.cargo, self.tanks):
+            for i in range(widget.rowCount()):
+                spin = QDoubleSpinBox()
+                spin.setDecimals(2)
+                spin.setRange(0, 100)
+                spin.setSingleStep(250 if widget is self.cargo else 5)
+                spin.setKeyboardTracking(False)
+                spin.valueChanged.connect(self._edit)
+                widget.setCellWidget(i, 1, spin)
+                self.inputs.append(spin)
+        self.compare = table(["Quantity", "Model", "NAPA", "Δ"], 9)
+        self.replay = table(["Preset totals", "Replay", "NAPA", "Δ"], 4)
+        right.addTab(self.compare, "Model comparison")
+        right.addTab(self.replay, "Weight check")
+        self.details = label("")
+        self.details.setWordWrap(True)
+        self.details.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.details.setMargin(12)
+        self.details.setOpenExternalLinks(True)
+        right.addTab(self.details, "Source && limits")
+        self.status = label("")
+        self.status.setWordWrap(True)
+        outer.addWidget(self.status)
+        self.case.currentIndexChanged.connect(self._switch)
+        self.reset.clicked.connect(self._reset)
+        self.run.clicked.connect(lambda: self._refresh(True))
+        self.live.toggled.connect(self._edit)
+        self._populate(study)
+
+    def open_hydro(self):
+        if self.hydro is None:
+            from .bulker_rao import HydroDialog
+            self.hydro = HydroDialog(self)
+        self.hydro.show()
+        self.hydro.raise_()
+
+    def _populate(self, study):
+        changed = study != self.study
+        self.study = study
+        if self.hydro and changed:
+            self.hydro.loading_changed()
+        self._restore_controls()
+        self._refresh(self.live.isChecked())
+
+    def _restore_controls(self):
+        study = self.study
+        n = len(study.holds)
+        for i, spin in enumerate(self.inputs):
+            with QSignalBlocker(spin):
+                if i < n:
+                    spin.setMaximum(study.limits_kg[i]/1000)
+                    spin.setValue(study.holds[i].kg/1000)
+                else:
+                    spin.setValue(100*study.fractions[i-n])
+
+    def _switch(self):
+        self.saved[self.study.case] = self.study
+        key = self.case.currentData()
+        try:
+            target = self.saved.get(key) or self.service.training_bulker(key)[0]
+        except ServiceError as error:
+            with QSignalBlocker(self.case):
+                self.case.setCurrentIndex(self.case.findData(self.study.case))
+            self.status.setText(str(error))
+            return
+        self._populate(target)
+
+    def _reset(self):
+        try:
+            self._populate(self.service.training_bulker(self.study.case)[0])
+        except ServiceError as error:
+            self.status.setText(str(error))
+
+    def _edit(self):
+        self._refresh(self.live.isChecked())
+
+    def _refresh(self, solve):
+        n = len(self.study.holds)
+        holds = tuple(round(spin.value()*1000, 3) for spin in self.inputs[:n])
+        tanks = tuple(spin.value()/100 for spin in self.inputs[n:])
+        args = (self.study.case, holds, tanks)
+        self.result = None
+        message = "Choose Calculate model or Live model for hydrostatics. NAPA columns retain the original preset."
+        code = f"bulker, preview = service.training_bulker{args!r}"
+        try:
+            old = self.study
+            self.study, _ = self.service.training_bulker(*args)
+            if self.hydro and self.study != old:
+                self.hydro.loading_changed()
+        except ServiceError as error:
+            self._restore_controls()
+            self.status.setText(str(error))
+            self._render()
+            if self.recorder:
+                self.recorder("Training BULKER", code+"\n", "refused", str(error))
+            return
+        if solve:
+            code = code[:-1]+", allow_reference=True)"
+            try:
+                _, self.result = self.service.training_bulker(*args, allow_reference=True)
+                message = "GZ stops before deck or keel contact. NAPA values stay fixed while you edit. No compliance assessment."
+            except ServiceError as error:
+                message = str(error)
+        if self.recorder and solve:
+            if self.result is None:
+                self.recorder("Training BULKER", code+"\n", "refused", message)
+            else:
+                self.recorder("Training BULKER", code+"\n")
+        self.status.setText(message)
+        self._render()
+
+    def _render(self):
+        s, r = self.study, self.result
+        g, ref = s.total, s.reference
+        for i, hold in enumerate(s.holds):
+            row(self.cargo, i, hold.name, None, f"{100*hold.kg/s.limits_kg[i]:.1f}",
+                f"{hold.x:.2f}" if hold.kg else "—", f"{hold.z:.2f}" if hold.kg else "—")
+        for i, t in enumerate(s.ballast):
+            row(self.tanks, i, t.name, None, f"{t.kg/1000:,.1f}", f"{t.y:.1f}", f"{t.fsm_kg_m/1000:.1f}")
+        for i, w in enumerate(s.fixed):
+            row(self.fixed, i, w.name, f"{w.kg/1000:,.1f}", f"{w.x:.2f}", f"{w.z:.2f}", f"{w.fsm_kg_m/1000:.1f}")
+        values = [sum(h.kg for h in s.holds)/1000, g.kg/1000, g.z]
+        values.extend([r.draft, r.forward_trim, degrees(r.heel_rad), r.gm] if r else [None]*4)
+        for i, (item, v) in enumerate(zip(self.metrics, values)):
+            item.setText("—" if v is None else format(v, ",.2f" if i < 2 else ".3f"))
+        names = ("Cargo (t)", "Mass (t)", "KG (m)", "Draught (m)", "Trim (m)", "Heel (°)", "GM (m)", "LCG (m)", "KM (m)")
+        published = (ref.cargo.kg/1000, ref.displacement/1000, ref.kg_height, ref.draft,
+                     ref.forward_trim, degrees(ref.heel), ref.gm, ref.lcg, 13.76)
+        values.extend([g.x, r.km if r else None])
+        for i, (actual, target) in enumerate(zip(values, published)):
+            row(self.compare, i, names[i], "—" if actual is None else f"{actual:,.3f}",
+                f"{target:,.3f}", "—" if actual is None else f"{actual-target:+.3f}")
+        for i, (j, value) in enumerate(((1, s.replay.kg/1000), (7, s.replay.x), (2, s.replay.z), (6, s.replay_gm))):
+            row(self.replay, i, names[j], f"{value:,.3f}", f"{published[j]:,.3f}", f"{value-published[j]:+.3f}")
+        self.replay.setToolTip("Original aggregate cargo and published KM. Independent of your edits.")
+        page = 62 if s.case == "ore" else 73
+        self.details.setText(
+            f"<b>Original NAPA preset</b> · Peak GZ {ref.peak:.3f} m at {degrees(ref.peak_angle):.3f}°."
+            f"<p><a href='https://www.theseus.fi/bitstream/handle/10024/786787/Rautomaki_Henri.pdf?isAllowed=y&amp;sequence=2#page={page}'>"
+            "Rautomäki (2022) · Onboard-NAPA report</a></p><p>Weight check uses aggregate cargo and published KM. "
+            "Model uses individual holds, which differ from the totals. Both references stay fixed while you edit.</p>"
+            "<p>Assumed 193 × 32 × 19.5 m wall-sided hull, tapered ends, 1,020 kg/m³ water. Estimated cargo centres, "
+            "equivalent mass envelopes, illustrative ballast and constant free-surface correction. "
+            "No grain shift, flooding, strength or regulatory checks.</p>")
+        self.geometry = getattr(s, "arrangement", None)
+        self.ship.update()
+        self.plot.update()
