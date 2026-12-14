@@ -148,9 +148,9 @@ class ApplicationService:
             raise ServiceError(str(error)) from error
 
     # Optional, separate owner-backed studies; no mutation of this marine project.
-    def training_bulker(self, case, holds_kg=None, ballast_fractions=None, *, allow_reference=False):
+    def training_bulker(self, case, holds_kg=None, ballast_fractions=None, *, layout=None, allow_reference=False):
         from .stability_service import training_bulker
-        return training_bulker(case, holds_kg, ballast_fractions, allow_reference=allow_reference)
+        return training_bulker(case, holds_kg, ballast_fractions, layout=layout, allow_reference=allow_reference)
 
     def stability_capabilities(self):
         from .stability_service import capabilities

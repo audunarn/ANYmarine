@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 import numpy as np
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, QTimer
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout,
                                QLabel, QPushButton, QVBoxLayout)
 
@@ -34,6 +34,8 @@ def read_response(path, spec):
 
 
 class HydroDialog(QDialog):
+    changed = Signal()
+
     def __init__(self, pane):
         super().__init__(pane)
         self.pane = pane
@@ -150,13 +152,16 @@ class HydroDialog(QDialog):
         self.response = None
         self.status.setText("Ready for a new calculation.")
         self.plot()
+        self.changed.emit()
 
     def loading_changed(self):
         self.manual = (0., 0., 0.)
         self._update_radii()
 
     def plot(self):
-        phase = self.mode.currentIndex() == 1
+        self.draw_grid(self.grid, self.mode.currentIndex() == 1)
+
+    def draw_grid(self, grid, phase):
         curves = {}
         if self.response is not None:
             for i,dof in enumerate(DOFS):
@@ -165,17 +170,23 @@ class HydroDialog(QDialog):
                 if not phase and i >= 3:
                     y = np.degrees(y)
                 curves[dof] = [Series("BEM", "marker" if phase else "line", PERIODS[::-1], tuple(y))]
-        self.grid.show_series(_GRID, curves, "Period (s)",
+        grid.show_series(_GRID, curves, "Period (s)",
                               lambda d: "Phase (°)" if phase else ("m/m" if d in DOFS[:3] else "°/m"))
 
     def start(self):
         if self.process is not None:
             return
         self.invalidate()
+        if not self.pane.ensure_equilibrium():
+            self.status.setText(self.pane.status.text())
+            self.changed.emit()
+            return
         study = self.pane.study
         self.spec = dict(case=study.case, holds=[h.kg for h in study.holds],
                          ballast=list(study.fractions),
                          heading=self.heading.currentData(), mesh=self.mesh.currentData())
+        if getattr(study, "custom", False):
+            self.spec["layout"] = json.loads(json.dumps(study.layout))
         if self.inertia_mode.currentIndex() == 0:
             self.spec["inertia"] = self.estimate
         else:
@@ -186,6 +197,7 @@ class HydroDialog(QDialog):
             (self.directory/"inputs.json").write_text(json.dumps(self.spec), encoding="utf8")
         except (ValueError, OSError) as exc:
             self.status.setText(str(exc))
+            self.changed.emit()
             return
         self.evidence.setText(f'<a style="color:#195578" href="{self.directory.as_uri()}">Last run · temporary inputs, logs and output</a>')
         process = self.process = QProcess(self)
@@ -201,6 +213,7 @@ class HydroDialog(QDialog):
         self.cancelled = ""
         self._busy(True)
         self.status.setText("Solving radiation and diffraction for nine frequencies…")
+        self.changed.emit()
         self.timer.start(360000 if panel_count(self.spec["mesh"]) >= 3500 else 120000)
         process.start(sys.executable, ["-P", "-X", "utf8", "-m", "anymarine.bulker_rao", str(self.directory)])
 
@@ -240,6 +253,8 @@ class HydroDialog(QDialog):
             self.plot()
         except (OSError, TypeError, ValueError, KeyError, OverflowError) as exc:
             self.status.setText(f"Result refused. {exc}")
+        finally:
+            self.changed.emit()
 
     def reject(self):
         self.cancel()

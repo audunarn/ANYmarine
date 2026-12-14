@@ -204,10 +204,89 @@ out['mesh_profile']=data['mesh']
     wait()
     assert "radii" not in d.spec and d.spec["inertia"] == d.estimate
     assert d.response is not None
+    window._set_mode("rao")
+    view = window._loading_views
+    assert view.grid.cell("heave").series()[0].ys[0] == 5
+    view.quantity.setCurrentIndex(1)
+    assert view.grid.cell("pitch").series()[0].ys[0] == pytest.approx(53.130102)
+    window.open_training_bulker()
     before = d.estimate
     pane.inputs[5].setValue(30)
     assert d.estimate != before and d.response is None
+    assert not view.grid.cell("heave").series()
     pane.case.setCurrentIndex(1)
     assert d.radius_labels[0].text() == "9.085"
     assert d.radius_labels[0].isVisibleTo(d)
     d.close()
+
+
+def test_variable_rows_switch_reset_and_empty(window):
+    from anymarine.qtapp.bulker import AddLoadDialog
+    window.open_training_bulker()
+    pane = window._stability_host.bulker
+    pane.live.click()
+    original = pane.study
+    for kind, name in enumerate(("Spare", "Trim tank", "Crane")):
+        pane.tabs.setCurrentIndex(kind)
+        dlg = AddLoadDialog(pane, kind)
+        dlg.name.setText(name)
+        dlg.fields["value"].setValue((30, 50, 25)[kind])
+        dlg._submit()
+        assert dlg.result(), dlg.error.text()
+        assert pane.tables[kind].item(pane.tables[kind].rowCount()-1, 0).text() == name
+    assert pane.result and pane.study.total.kg == pytest.approx(original.total.kg+30000+76500+25000)
+    changed = pane.study
+    pane.case.setCurrentIndex(1)
+    assert not pane.study.custom
+    pane.case.setCurrentIndex(0)
+    assert pane.study == changed
+    duplicate = AddLoadDialog(pane, 2)
+    duplicate.name.setText("Crane")
+    duplicate._submit()
+    assert not duplicate.result() and duplicate.error.text() and pane.study == changed
+    for i in (2, 1, 0):
+        pane.tabs.setCurrentIndex(i)
+        widget = pane.tables[i]
+        widget.selectRow(widget.rowCount()-1)
+        pane.remove_button.click()
+    assert pane.study == original
+    pane.change_rows(0, remove=0)
+    assert pane.study.holds[0].name == "Hold 2"
+    for kind in (0, 1):
+        while pane.tables[kind].rowCount():
+            pane.change_rows(kind, remove=0)
+    assert not pane.inputs and not pane.study.ballast and not pane.study.holds
+    pane.tabs.setCurrentIndex(2)
+    pane.fixed.selectRow(0)
+    assert not pane.remove_button.isEnabled()
+    pane.reset.click()
+    assert pane.study == original
+
+
+def test_linked_modes_and_project_isolation(window):
+    import numpy as np
+    original = window._project
+    window.open_training_bulker()
+    pane = window._stability_host.bulker
+    pane.change_rows(2, entry=("Deck cargo", 85, 0, 22, 10000))
+    window._set_mode("model")
+    view = window._loading_views
+    assert ("fixed", "Deck cargo") in view.parts and view.surface is None
+    view.calculate.click()
+    assert pane.result and view.surface is not None
+    window._set_mode("waves")
+    old = view.points.copy()
+    view.heading.setCurrentIndex(1)
+    assert pane.hydro.heading.currentData() == 135
+    assert not np.allclose(old, view.points)
+    view.play.click()
+    assert view.timer.isActive()
+    window._set_mode("rao")
+    assert not view.timer.isActive() and not view.grid.cell("heave").series()
+    window._leave_loading()
+    assert window._project is original and window._central_stack.currentWidget() == window._viewport
+    window.open_training_bulker()
+    window._set_mode("model")
+    window.load_example()
+    assert window._central_stack.currentWidget() == window._viewport
+    assert window._loading_views.mode is None

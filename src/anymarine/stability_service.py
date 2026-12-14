@@ -40,7 +40,7 @@ def _owner():
         raise StabilityIntegrationError("STUDY_INVALID", str(error)) from error
 
 
-def training_bulker(case, holds_kg=None, ballast_fractions=None, *, allow_reference=False):
+def training_bulker(case, holds_kg=None, ballast_fractions=None, *, layout=None, allow_reference=False):
     with _owner():
         try:
             owner = importlib.import_module("anystability.reference.bulker")
@@ -48,7 +48,9 @@ def training_bulker(case, holds_kg=None, ballast_fractions=None, *, allow_refere
             raise StabilityIntegrationError(
                 "PROVIDER_UNAVAILABLE", "Install an ANYstability wheel with the Training BULKER example."
             ) from exc
-        study = owner.load(case, holds_kg, ballast_fractions)
+        if layout is not None and not hasattr(owner.Study, "custom"):
+            raise StabilityIntegrationError("PROVIDER_UNAVAILABLE", "Update ANYstability for editable loads.")
+        study = owner.load(case, holds_kg, ballast_fractions, **({} if layout is None else {"layout": layout}))
         preview = None if allow_reference is False else owner.calculate(study, allow_reference=allow_reference)
         return study, preview
 

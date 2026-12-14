@@ -269,6 +269,8 @@ class MainWindow(QMainWindow):
         self._stability_recording = StabilityRecording(self)
         self._scripts_host = None
         self._stability_host = None
+        self._loading_views = None
+        self._loading_active = False
         self._project: Optional[ProjectModel] = None
         self._project_root: Optional[Path] = None
         self._dirty = False
@@ -761,6 +763,10 @@ class MainWindow(QMainWindow):
         self._context_widths = {}
         self._set_mode('model')
 
+    def _leave_loading(self):
+        self._loading_active = False
+        self._set_mode('model')
+
     def _set_mode(self, mode: str) -> None:
         """Show the context page of one workspace mode (Model shows the model only).
 
@@ -770,12 +776,18 @@ class MainWindow(QMainWindow):
         focused = {'stability', 'scripts'}
         chrome = tuple(widget for widget in (getattr(self, '_navigator_dock', None),
                        getattr(self, '_jobs_dock', None), getattr(self, '_toolbar', None)) if widget is not None)
-        if mode in focused:
-            if previous not in focused:
+        linked = self._loading_active and mode in ('model', 'waves', 'rao')
+        if linked or mode == 'stability':
+            self.statusBar().clearMessage()
+        in_view = self._loading_views is not None and self._loading_views.mode is not None
+        if in_view:
+            self._loading_views.select(None)
+        if mode in focused or linked:
+            if previous not in focused and not in_view:
                 self._workspace_chrome = tuple((widget, not widget.isHidden()) for widget in chrome)
             for widget in chrome:
                 widget.hide()
-        elif previous in focused:
+        elif previous in focused or in_view:
             for widget, visible in getattr(self, '_workspace_chrome', ()):
                 widget.setVisible(visible)
         widths = self._context_widths
@@ -800,9 +812,23 @@ class MainWindow(QMainWindow):
                 from .reference_barge import Recipe3StabilityHost
                 self._stability_host = Recipe3StabilityHost(self._service,self,recorder=self._record_stability_action)
                 self._stability_host.open_bulker()
+                self._stability_host.tabs.currentChanged.connect(self._loading_tab_changed)
+                if self._stability_host.bulker is not None:
+                    self._stability_host.bulker.changed.connect(self._activate_loading)
                 self._central_stack.addWidget(self._stability_host)
+            if self._stability_host.bulker is not None and self._stability_host.bulker.result is not None:
+                self._loading_tab_changed()
             self._central_stack.setCurrentWidget(self._stability_host)
             self._context_dock.hide()
+            return
+        if linked:
+            if self._loading_views is None:
+                from .loading_views import LoadingViews
+                self._loading_views = LoadingViews(self._stability_host.bulker, self)
+                self._central_stack.addWidget(self._loading_views)
+            self._central_stack.setCurrentWidget(self._loading_views)
+            self._context_dock.hide()
+            self._loading_views.select(mode)
             return
         self._central_stack.setCurrentWidget(self._viewport)
         page = self._context_pages.get(mode)
@@ -1242,9 +1268,19 @@ class MainWindow(QMainWindow):
         if not self._stability_recording.record(action,source,outcome,error):
             self.statusBar().showMessage(self._stability_recording.warning)
 
+    def _activate_loading(self):
+        if self._mode == 'stability':
+            self._loading_tab_changed()
+
+    def _loading_tab_changed(self):
+        host = self._stability_host
+        self._loading_active = (host.bulker is not None and host.tabs.currentWidget() is host.bulker
+                                and host.bulker.geometry is not None)
+
     def open_training_bulker(self):
         self._set_mode('stability')
         self._stability_host.open_bulker()
+        self._loading_tab_changed()
 
     def open_stability_example(self):
         """Focus the same retained study as Stability mode; never reload or solve."""
@@ -1674,6 +1710,8 @@ class MainWindow(QMainWindow):
         )
 
     def _set_project(self, project: ProjectModel) -> None:
+        if self._loading_active:
+            self._leave_loading()
         self._waves.reset()
         self._l01_rao_inputs = None
         self._l01_rao_problem = None
@@ -1873,6 +1911,9 @@ class MainWindow(QMainWindow):
 
     def _fit_model(self) -> None:
         """User-triggered immediate fit (View > Fit model)."""
+        if self._loading_views is not None and self._loading_views.mode is not None:
+            self._loading_views.fit_view()
+            return
 
         self._fit_pending = False
         self._marine.fit(self.viewer)
@@ -2448,6 +2489,9 @@ class MainWindow(QMainWindow):
         )
 
     def _run_workspace_job(self) -> None:
+        if self._loading_views is not None and self._loading_views.mode is not None:
+            self._loading_views.pane.open_hydro()
+            return
         if self._mode == 'rao':
             self._rao.run_rao()
         else:

@@ -1,10 +1,10 @@
 """Interactive teaching study. All mechanics belong to ANYstability."""
-from math import degrees
+from math import degrees, prod, floor
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker
+from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker, Signal, QEvent
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
+    QDialog, QDialogButtonBox, QLineEdit, QFormLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -166,7 +166,84 @@ class Drawing(QWidget):
         p.drawPath(curve)
 
 
+class AddLoadDialog(QDialog):
+    """Enter hull coordinates in metres. Mass inputs use tonnes."""
+    def __init__(self, pane, kind):
+        super().__init__(pane)
+        self.kind = kind
+        self.pane = pane
+        xs, ys = zip(*pane.geometry.plan)
+        depth = max(z for _, z in pane.geometry.profile)
+        title = ("hold", "ballast tank", "fixed load")[kind]
+        self.setWindowTitle("Add "+title)
+        form = QFormLayout(self)
+        self.name = QLineEdit()
+        self.name.setMaxLength(40)
+        form.addRow("Name", self.name)
+        self.fields = {}
+        for key, text, initial, lo, hi in (
+                ("x", "LCG from aft (m)", (min(xs)+max(xs))/2, min(xs), max(xs)),
+                ("y", "TCG, port positive (m)", 0, min(ys), max(ys)),
+                ("z", "KG (m)" if kind == 2 else "Bottom above keel (m)", 2, 0, 2*depth if kind == 2 else depth)):
+            self._field(form, key, text, initial, lo, hi)
+        if kind != 2:
+            for key, initial in (("length", 10), ("width", 5), ("height", 3)):
+                self._field(form, key, key.title()+" (m)", initial, .01, max(xs)-min(xs))
+        if kind == 1:
+            self._field(form, "value", "Fill (%)", 0, 0, 100)
+        else:
+            self._field(form, "value", "Mass (t)", 1, .01 if kind == 2 else 0, 100000)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setMinimumWidth(325)
+        form.addRow(self.note)
+        if kind == 0:
+            for key in ("length", "width", "height"):
+                self.fields[key].valueChanged.connect(self._capacity)
+            self._capacity()
+        elif kind == 1:
+            self.note.setText("Rectangular tank · seawater · free surface at partial fill.")
+        else:
+            self.note.setText("Point mass at the specified centre. No intrinsic inertia or liquid correction.")
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setStyleSheet("color:#a03923")
+        form.addRow(self.error)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                        QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self._submit)
+        self.buttons.rejected.connect(self.reject)
+        form.addRow(self.buttons)
+
+    def _field(self, form, key, title, initial, lo, hi):
+        box = QDoubleSpinBox()
+        box.setRange(lo, hi)
+        box.setValue(initial)
+        self.fields[key] = box
+        form.addRow(title, box)
+
+    def _capacity(self):
+        density = self.pane.study.reference.density
+        cap = prod(self.fields[k].value() for k in ("length", "width", "height"))*density/1000
+        self.note.setText(f"Capacity {cap:,.2f} t at {density:g} kg/m³ · current cargo type")
+
+    def _submit(self):
+        values = [v.value() for v in self.fields.values()]
+        amount = values.pop()
+        if self.kind == 2:
+            values.append(round(amount*1000, 3))
+        entry = (self.name.text().strip(), *values)
+        try:
+            self.pane.change_rows(self.kind, entry=entry, amount=amount)
+        except ServiceError as error:
+            self.error.setText(str(error))
+            return
+        self.accept()
+
+
 class BulkerPane(QScrollArea):
+    changed = Signal()
+
     def __init__(self, service, recorder=None):
         super().__init__()
         self.service, self.recorder = service, recorder
@@ -222,34 +299,48 @@ class BulkerPane(QScrollArea):
         columns.addWidget(self.ship, 0, 0)
         columns.addWidget(self.plot, 0, 1)
         left, right = QTabWidget(), QTabWidget()
-        columns.addWidget(left, 1, 0)
+        editor = QWidget()
+        edit_layout = QVBoxLayout(editor)
+        edit_layout.setContentsMargins(0, 0, 0, 0)
+        edit_layout.addWidget(left)
+        actions = QHBoxLayout()
+        self.add_button = QPushButton()
+        self.remove_button = QPushButton("Remove selected")
+        self.add_button.clicked.connect(lambda: AddLoadDialog(self, left.currentIndex()).exec())
+        self.remove_button.clicked.connect(self._remove)
+        self.remove_button.setToolTip("Select a row to remove it. Lightship supplies the structural mass.")
+        actions.addWidget(self.add_button)
+        actions.addWidget(self.remove_button)
+        actions.addStretch()
+        edit_layout.addLayout(actions)
+        columns.addWidget(editor, 1, 0)
         columns.addWidget(right, 1, 1)
         columns.setColumnStretch(0, 6)
         columns.setColumnStretch(1, 5)
         columns.setRowStretch(0, 4)
         columns.setRowStretch(1, 6)
-        left.setMinimumSize(510, 305)
+        left.setMinimumSize(510, 262)
         right.setMinimumSize(420, 305)
         outer.addLayout(columns, 1)
-        self.cargo = table(["Hold", "Load (t)", "Preset mass %", "LCG (m)", "KG (m)"], len(study.holds))
+        self.cargo = table(["Hold", "Load (t)", "Capacity %", "LCG (m)", "KG (m)"], len(study.holds))
         self.cargo.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.cargo.setColumnWidth(1, 123)
         self.tanks = table(["Tank", "Fill %", "Mass (t)", "TCG (m)", "FSM (t·m)"], len(study.ballast))
-        self.fixed = table(["Component", "Mass (t)", "LCG (m)", "KG (m)", "FSM (t·m)"], len(study.fixed))
+        self.fixed = table(["Component", "Mass (t)", "LCG (m)", "TCG (m)", "KG (m)", "FSM (t·m)"], len(study.fixed))
         left.addTab(self.cargo, "Cargo holds")
         left.addTab(self.tanks, "Ballast")
         left.addTab(self.fixed, "Fixed loads")
-        self.inputs = []
-        for widget in (self.cargo, self.tanks):
-            for i in range(widget.rowCount()):
-                spin = QDoubleSpinBox()
-                spin.setDecimals(2)
-                spin.setRange(0, 100)
-                spin.setSingleStep(250 if widget is self.cargo else 5)
-                spin.setKeyboardTracking(False)
-                spin.valueChanged.connect(self._edit)
-                widget.setCellWidget(i, 1, spin)
-                self.inputs.append(spin)
+        self.tabs = left
+        self.tables = (self.cargo, self.tanks, self.fixed)
+        left.currentChanged.connect(self._selection)
+        for widget in self.tables:
+            widget.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            widget.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+            widget.currentCellChanged.connect(self._selection)
+        if not hasattr(study, "layout"):
+            self.add_button.setEnabled(False)
+            self.add_button.setToolTip("Update ANYstability for editable compartments")
+            self.remove_button.hide()
         self.compare = table(["Quantity", "Model", "NAPA", "Δ"], 9)
         self.replay = table(["Preset totals", "Replay", "NAPA", "Δ"], 4)
         right.addTab(self.compare, "Model comparison")
@@ -269,11 +360,81 @@ class BulkerPane(QScrollArea):
         self.live.toggled.connect(self._edit)
         self._populate(study)
 
-    def open_hydro(self):
+    def _selection(self):
+        kind = self.tabs.currentIndex()
+        index = self.tables[kind].currentRow()
+        self.add_button.setText(("Add hold…", "Add tank…", "Add load…")[kind])
+        self.remove_button.setEnabled(index >= 0 and (kind != 2 or index > 0))
+
+    def _remove(self):
+        kind = self.tabs.currentIndex()
+        try:
+            self.change_rows(kind, remove=self.tables[kind].currentRow())
+        except ServiceError as error:
+            self.status.setText(str(error))
+
+    def change_rows(self, kind, *, entry=None, amount=0., remove=None):
+        s = self.study
+        groups = [list(group) for group in s.layout]
+        values = [[h.kg for h in s.holds], list(s.fractions)]
+        if remove is None:
+            groups[kind].append(entry)
+            if kind < 2:
+                values[kind].append(round(amount*1000, 3) if kind == 0 else amount/100)
+        else:
+            if not 0 <= remove < len(groups[kind]):
+                raise ServiceError("Select a row first.")
+            groups[kind].pop(remove)
+            if kind < 2:
+                values[kind].pop(remove)
+        updated, _ = self.service.training_bulker(s.case, *values, layout=groups)
+        self._populate(updated)
+        widget = self.tables[kind]
+        if widget.rowCount():
+            widget.selectRow(widget.rowCount()-1 if remove is None else min(remove, widget.rowCount()-1))
+        self._selection()
+
+    def _rebuild(self):
+        self.inputs = []
+        for widget, rows in zip(self.tables, (self.study.holds, self.study.ballast, self.study.fixed)):
+            widget.setRowCount(0)
+            widget.setRowCount(len(rows))
+            if widget is self.fixed:
+                continue
+            for i in range(len(rows)):
+                spin = QDoubleSpinBox()
+                spin.setDecimals(2)
+                spin.setRange(0, 100)
+                spin.setSingleStep(250 if widget is self.cargo else 5)
+                spin.setKeyboardTracking(False)
+                spin.valueChanged.connect(self._edit)
+                spin.installEventFilter(self)
+                widget.setCellWidget(i, 1, spin)
+                self.inputs.append(spin)
+        self._selection()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FocusIn and obj in self.inputs:
+            i = self.inputs.index(obj)
+            n = len(self.study.holds)
+            widget = self.cargo if i < n else self.tanks
+            widget.setCurrentCell(i if i < n else i-n, 1)
+        return super().eventFilter(obj, event)
+
+    def ensure_equilibrium(self):
+        if self.result is None:
+            self._refresh(True)
+        return self.result is not None
+
+    def hydro_dialog(self):
         if self.hydro is None:
             from .bulker_rao import HydroDialog
             self.hydro = HydroDialog(self)
-        self.hydro.show()
+            self.hydro.changed.connect(self.changed)
+        return self.hydro
+
+    def open_hydro(self):
+        self.hydro_dialog().show()
         self.hydro.raise_()
 
     def _populate(self, study):
@@ -281,6 +442,7 @@ class BulkerPane(QScrollArea):
         self.study = study
         if self.hydro and changed:
             self.hydro.loading_changed()
+        self._rebuild()
         self._restore_controls()
         self._refresh(self.live.isChecked())
 
@@ -290,7 +452,7 @@ class BulkerPane(QScrollArea):
         for i, spin in enumerate(self.inputs):
             with QSignalBlocker(spin):
                 if i < n:
-                    spin.setMaximum(study.limits_kg[i]/1000)
+                    spin.setMaximum(floor(study.limits_kg[i]/10)/100)
                     spin.setValue(study.holds[i].kg/1000)
                 else:
                     spin.setValue(100*study.fractions[i-n])
@@ -321,12 +483,15 @@ class BulkerPane(QScrollArea):
         holds = tuple(round(spin.value()*1000, 3) for spin in self.inputs[:n])
         tanks = tuple(spin.value()/100 for spin in self.inputs[n:])
         args = (self.study.case, holds, tanks)
+        options = {"layout": self.study.layout} if getattr(self.study, "custom", False) else {}
         self.result = None
         message = "Choose Calculate model or Live model for hydrostatics. NAPA columns retain the original preset."
         code = f"bulker, preview = service.training_bulker{args!r}"
+        if options:
+            code = code[:-1]+f", layout={self.study.layout!r})"
         try:
             old = self.study
-            self.study, _ = self.service.training_bulker(*args)
+            self.study, _ = self.service.training_bulker(*args, **options)
             if self.hydro and self.study != old:
                 self.hydro.loading_changed()
         except ServiceError as error:
@@ -339,7 +504,7 @@ class BulkerPane(QScrollArea):
         if solve:
             code = code[:-1]+", allow_reference=True)"
             try:
-                _, self.result = self.service.training_bulker(*args, allow_reference=True)
+                _, self.result = self.service.training_bulker(*args, allow_reference=True, **options)
                 message = "GZ stops before deck or keel contact. NAPA values stay fixed while you edit. No compliance assessment."
             except ServiceError as error:
                 message = str(error)
@@ -360,7 +525,8 @@ class BulkerPane(QScrollArea):
         for i, t in enumerate(s.ballast):
             row(self.tanks, i, t.name, None, f"{t.kg/1000:,.1f}", f"{t.y:.1f}", f"{t.fsm_kg_m/1000:.1f}")
         for i, w in enumerate(s.fixed):
-            row(self.fixed, i, w.name, f"{w.kg/1000:,.1f}", f"{w.x:.2f}", f"{w.z:.2f}", f"{w.fsm_kg_m/1000:.1f}")
+            row(self.fixed, i, w.name, f"{w.kg/1000:,.1f}", f"{w.x:.2f}",
+                f"{w.y:.2f}", f"{w.z:.2f}", f"{w.fsm_kg_m/1000:.1f}")
         values = [sum(h.kg for h in s.holds)/1000, g.kg/1000, g.z]
         values.extend([r.draft, r.forward_trim, degrees(r.heel_rad), r.gm] if r else [None]*4)
         for i, (item, v) in enumerate(zip(self.metrics, values)):
@@ -385,5 +551,13 @@ class BulkerPane(QScrollArea):
             "equivalent mass envelopes, illustrative ballast and constant free-surface correction. "
             "No grain shift, flooding, strength or regulatory checks.</p>")
         self.geometry = getattr(s, "arrangement", None)
+        if self.geometry is not None:
+            for widget, boxes in ((self.cargo, self.geometry.cargo), (self.tanks, self.geometry.ballast)):
+                for i, box in enumerate(boxes):
+                    load = box.load
+                    widget.item(i, 0).setToolTip(
+                        f"{box.length:.2f} × {box.width:.2f} × {box.height:.2f} m\n"
+                        f"Centre x {load.x:.2f} m, y {load.y:.2f} m, bottom {load.z-box.filled_height/2:.2f} m")
         self.ship.update()
         self.plot.update()
+        self.changed.emit()

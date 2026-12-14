@@ -61,23 +61,31 @@ def _mesh(hydro, panels, lid, interior):
                                 ("training-bulker-prism-v1",), "")
 
 
-def panel_body(study, pose, mesh=DEFAULT_MESH):
-    """Construct the actual inclined waterline directly on the synthetic prism."""
-    import anyhydro as hydro
-    from anyhydro.hydrostatics_exact import immersed_volume_moments
+def body_frame(study, pose, mid):
+    """Common equilibrium transform for the display and hydrodynamic body."""
     from anystability.conventions import Pose
-    from anystability.reference.bulker import LENGTH, BEAM, TAPER, RHO
 
     g = study.total
     rotation = np.array(Pose(pose.heel_rad, pose.trim_rad).rotation)
-    a = -tan(pose.trim_rad)/cos(pose.heel_rad)
-    b = -tan(pose.heel_rad)
     lift = g.fsm_kg_m/g.kg
-    virtual = np.array([g.x-LENGTH/2, g.y, g.z+lift])
+    virtual = np.array([g.x-mid, g.y, g.z+lift])
     origin = -rotation @ virtual
     origin[2] = -pose.draft*rotation[2,2]
     centre = origin + rotation @ virtual
     offset = -rotation[:,2]*lift
+    return rotation, origin, centre, offset
+
+
+def panel_body(study, pose, mesh=DEFAULT_MESH):
+    """Construct the actual inclined waterline directly on the synthetic prism."""
+    import anyhydro as hydro
+    from anyhydro.hydrostatics_exact import immersed_volume_moments
+    from anystability.reference.bulker import LENGTH, BEAM, TAPER, RHO
+
+    g = study.total
+    rotation, origin, centre, offset = body_frame(study, pose, LENGTH/2)
+    a = -tan(pose.trim_rad)/cos(pose.heel_rad)
+    b = -tan(pose.heel_rad)
     hull, lid = [], []
     count = panel_count(mesh)
     ends, middle, across, vertical, graded = MESHES[mesh]
@@ -179,14 +187,15 @@ def solve(spec, *, coefficient_path=None):
     from anyhydro import hydrostatic_contract as contract
     from anystability.reference import bulker
     common = {"case","holds","ballast","heading"}
-    if type(spec) is not dict or set(spec)-{"mesh"} not in (common | {"radii"}, common | {"inertia"}):
+    if type(spec) is not dict or set(spec)-{"mesh", "layout"} not in (common | {"radii"}, common | {"inertia"}):
         raise ValueError("Incomplete or unexpected BULKER run settings")
     mesh = spec.get("mesh", "original")
     count = panel_count(mesh)
     heading = spec["heading"]
     if type(heading) is not int or heading not in (0, 45, 90, 135, 180):
         raise ValueError("Choose one wave propagation direction")
-    study = bulker.load(spec["case"], spec["holds"], spec["ballast"])
+    options = {"layout": spec["layout"]} if "layout" in spec else {}
+    study = bulker.load(spec["case"], spec["holds"], spec["ballast"], **options)
     pose = bulker.calculate(study, allow_reference=True)
     body, rotation, offset = panel_body(study, pose, mesh)
     m = loading_mass(study, spec, rotation, offset)

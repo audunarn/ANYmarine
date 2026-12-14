@@ -12,7 +12,7 @@ See [example inputs, run modes and limits](docs/EXAMPLES.md).
 
 With the companion ANYstability wheel installed, **Stability / Ctrl+7** opens
 the [Training BULKER](docs/STABILITY.md#training-bulker). Compare iron ore and
-grain, edit five cargo holds and six ballast tanks, or open **Hydro & RAO**.
+grain, add or remove holds, tanks and fixed loads, or open **Hydro & RAO**.
 This is an illustrative, unqualified hull.
 
 With explicit local private-data configuration, select **Saved studies & engineering** for the current recipe3 reference barge, eight WB

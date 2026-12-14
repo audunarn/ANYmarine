@@ -7,8 +7,39 @@ Install a matching ANYstability wheel containing `anystability.reference.bulker`
 the older workspace or **Live analytical box** to switch models. The examples
 retain separate in-memory states. The box save format does not store BULKER edits.
 
+### Loading arrangement and linked views
+
+The active loading supplies the number of holds, tanks and loads. The five
+holds and six tanks belong to the initial example only. Keep table rows,
+drawings, inertia, equilibrium, hydro inputs and result displays tied to the
+same snapshot when adding new examples.
+
+Use **Add hold**, **Add tank** or **Add load** in the relevant tab. Select a
+row and use **Remove selected** to delete it. Structural lightship stays in
+the ledger. You can remove every hold and tank. The teaching model accepts
+up to 64 rows per group. Each case keeps its own arrangement in memory.
+**Reset preset** restores all original rows for that case. Saving the
+mechanical project does not save this in-memory example.
+
+Give each new entry a unique name. X runs forward from aft, Y is positive to
+port and heights are above keel. New compartments are rectangular. Enter the
+bottom, dimensions and cargo tonnes or ballast percentage. Cargo density comes
+from the case. A fixed load is a point mass at the entered coordinates. Hover
+over a compartment name for its dimensions. Check for overlaps yourself.
+
+Opening the example explicitly, editing it or calculating stability links the
+**Model**, **Waves** and **RAO** modes. The 3D model uses the loaded pose when
+equilibrium succeeds. Waves shows a unit incident wave on the static hull,
+without diffraction or motion replay. Its heading is shared with the hydro
+dialog. The period only selects a preview sample. Run **Hydro & RAO** to
+populate the six response plots. Changing the loading, heading, inertia or
+mesh clears previous responses. **Return to project** restores the separate
+mechanical workspace.
+
+### Presets and comparison
+
 Choose **Iron ore** or **Grain**, edit cargo in tonnes and ballast in percent.
-The table shows percent of the preset hold mass. The profile compares cargo
+The table shows percent of each hold's mass limit. The profile compares cargo
 volumes with full grain. It draws the same equivalent mass boxes used for
 inertia. They can overlap and do not represent structural bulkheads.
 The plan shows the full tank footprints shaded by fill. P and S mean port
