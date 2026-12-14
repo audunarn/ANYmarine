@@ -93,8 +93,13 @@ choose a solved period in **RAO** and click **Animate response**. In **Waves**
 use **Play motion** or drag the slider through one cycle. The six readouts
 show offsets from the loaded equilibrium in metres and degrees.
 
-The vessel and every load move together about the solver's virtual G. For a
-1 m incident amplitude, each global offset is Re{RAO × exp(−iωt)}. The
+Use **Wave height** to adjust the crest-to-trough height H from 0 to 20 m
+during playback or while paused. **Reset to 2 m** restores the original 1 m
+amplitude. This is a session display setting. It leaves the saved RAOs and
+hydro inputs unchanged. Large heights illustrate linear scaling only.
+
+The vessel and every load move together about the solver's virtual G.
+Each global offset is (H/2) × Re{RAO × exp(−iωt)}. The
 water shows the incident wave only. Motion is shown at true scale. Without
 an active response the vessel stays at equilibrium. Changing the loading,
 heading, inertia or mesh clears active motion and curves. Other completed
