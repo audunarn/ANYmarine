@@ -9291,3 +9291,22 @@ Restart ANYmarine to use current menu/backend. Full source/evidence/limits:
 C:/ANYworkspaceWork/anymarine-examples-20261026/EVIDENCE.json
 Retained result: same root/retained-cylinder-result/coefficients.nc
 Docs: docs/EXAMPLES.md and ANYhydro/docs/MIXED_HULL_SHEET.md.
+
+## OrcaWave 12 interchange — 2026-12-14
+
+ANYhydro and ANYmarine now create single free-floating GDF-based models,
+solve native OWDs, and read displacement RAOs and selected pressure banks.
+See docs/ORCAWAVE.md. The GUI accepts native or portable reference RAOs.
+Astra owned the coupled licensed API and convention checks and completed
+the downstream work after subscription worker DNS failure (zero tool calls).
+No installed environment changes, scientific qualification or release.
+
+Local evidence C:/ANYworkspaceWork/ow12-1214 (wrapper 12.0.0, DLL 12.0a).
+roundtrip.log compares a 56-panel development box at 2 headings and 3 periods
+against the vendor arrays. viewer.log shows exact agreement across 1296
+complex L01 motions. missing.log confirms the original L01 omits pressures.
+96 existing hydro checks passed across existing.log and the missing ANYloads
+path repair in h2.log. h3.log has five native tests including licensed solve,
+h4.log rechecks the added surface refusal. m3.log has 49 marine passes after
+redirecting Numba cache (diagnose.log). GUI checks used offscreen software
+rendering and local PySide6 6.12.0, outside the packaged GUI version range.
