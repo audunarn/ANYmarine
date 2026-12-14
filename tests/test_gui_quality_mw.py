@@ -196,7 +196,7 @@ def test_f18_welcome_overlay_and_tree_placeholder(qapp, window, monkeypatch):
     assert welcome.parent() is window._viewport and welcome.parent() is not window.viewer   # not part of the 3D view
     assert window._viewport_layout.indexOf(welcome) < 0                                     # not in the layout: fit unaffected
     labels = sorted(b.text() for b in welcome.findChildren(QPushButton))
-    assert labels == ["Examples", "Help", "Open project", "Open vessel"]
+    assert labels == ["Examples", "Help", "New loading study", "Open project", "Open vessel"]
     assert welcome.geometry().intersects(window.viewer.geometry()) and window._viewport.rect().contains(welcome.geometry())
     assert window._tree_placeholder.text().startswith("No project open") and window._tree_placeholder.isVisibleTo(window._tree)
     calls = []

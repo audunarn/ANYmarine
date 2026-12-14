@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout,
 
 from ..bulker_rao import DOFS, PERIODS, automatic_inertia, loading_mass, panel_count
 from ..rao_view import Series
-from ..vessel_file import Condition, response_data, run_inputs
+from ..services import ServiceError
+from ..vessel_file import Condition, response_data, run_inputs, rerun_differences
 from .rao_panel import RaoGrid
 
 _GRID = (("surge","roll"), ("sway","pitch"), ("heave","yaw"))
@@ -47,6 +48,8 @@ class HydroDialog(QDialog):
         bar = QHBoxLayout()
         self.inertia_mode = QComboBox()
         self.inertia_mode.addItems(["Auto · load model", "Manual · principal axes"])
+        bar.addWidget(QLabel("Inertia"))
+        self.inertia_mode.setAccessibleName("Radii of gyration source")
         bar.addWidget(self.inertia_mode)
         self.manual = (0., 0., 0.)
         self.radii = []
@@ -58,6 +61,7 @@ class HydroDialog(QDialog):
             self.radius_labels.append(value)
             bar.addWidget(value)
             box = QDoubleSpinBox()
+            box.setAccessibleName(name + " radius of gyration in metres")
             box.setDecimals(3)
             box.setRange(0, 193)
             box.setSpecialValueText("Required")
@@ -69,6 +73,8 @@ class HydroDialog(QDialog):
         for deg, name in ((180,"Head seas"),(135,"Bow quarter"),(90,"Beam seas"),(45,"Aft quarter"),(0,"Following")):
             self.heading.addItem(f"{name} · {deg}°", deg)
         self.heading.currentIndexChanged.connect(self.invalidate)
+        bar.addWidget(QLabel("Heading"))
+        self.heading.setAccessibleName("Wave heading")
         bar.addWidget(self.heading)
         layout.addLayout(bar)
         bar = QHBoxLayout()
@@ -96,7 +102,24 @@ class HydroDialog(QDialog):
         self.runs, self.selected = (), -1
         self.history = QComboBox()
         self.history.currentIndexChanged.connect(self._select_run)
-        layout.addWidget(self.history)
+        self.mesh.setAccessibleName("Hydrodynamic mesh")
+        self.mode.setAccessibleName("RAO display")
+        self.history.setAccessibleName("Retained hydro run")
+        results = QHBoxLayout()
+        results.addWidget(QLabel("Run history"))
+        results.addWidget(self.history, 1)
+        self.rerun = QPushButton("Rerun and compare")
+        self.rerun.setToolTip("Select a retained run to repeat stability and hydro with its exact inputs")
+        self.rerun.clicked.connect(self._rerun)
+        results.addWidget(self.rerun)
+        self.view_rao = QPushButton("View RAOs")
+        self.animate = QPushButton("Animate motion")
+        for button, stage in ((self.view_rao, "rao"), (self.animate, "animate")):
+            results.addWidget(button)
+            button.clicked.connect(lambda checked=False, key=stage: self._navigate(key))
+        self.changed.connect(self._update_navigation)
+        pane.changed.connect(self._update_navigation)
+        layout.addLayout(results)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -112,6 +135,17 @@ class HydroDialog(QDialog):
         self.timer.timeout.connect(lambda: self.cancel("Time limit reached"))
         self.inertia_mode.currentIndexChanged.connect(self._mode_changed)
         self.loading_changed()
+
+    def _update_navigation(self):
+        enabled = self.process is None and self.response is not None and self.pane.result is not None
+        self.rerun.setEnabled(enabled and self.selected >= 0)
+        for button in (self.view_rao, self.animate):
+            button.setEnabled(enabled)
+            button.setToolTip("" if enabled else "Run hydro or select a retained run first")
+
+    def _navigate(self, stage):
+        self.hide()
+        self.pane.navigate.emit(stage)
 
     def controls(self):
         auto = self.inertia_mode.currentIndex() == 0
@@ -233,7 +267,26 @@ class HydroDialog(QDialog):
         grid.show_series(_GRID, curves, "Period (s)",
                               lambda d: "Phase (°)" if phase else ("m/m" if d in DOFS[:3] else "°/m"))
 
-    def start(self):
+    def _rerun(self):
+        if self.process is not None or self.selected < 0:
+            return
+        original = self.runs[self.selected]
+        study = self.pane.study
+        try:
+            spec = run_inputs(study, self.controls())
+            if spec != original["inputs"]:
+                raise ValueError("Settings changed. Select the retained run again.")
+            _, preview = self.pane.service.training_bulker(
+                study.case, spec["holds"], spec["ballast"], layout=spec.get("layout"),
+                allow_reference=True)
+            if preview != self.pane.result:
+                raise ValueError("Stability differs from the saved result. Hydro was not started.")
+        except (ServiceError, ValueError, ImportError) as error:
+            self.status.setText(str(error))
+            return
+        self.start(compare=self.selected)
+
+    def start(self, *, compare=None):
         if self.process is not None:
             return
         self.invalidate()
@@ -262,6 +315,7 @@ class HydroDialog(QDialog):
         process.setStandardOutputFile(str(self.directory/"stdout.log"))
         process.finished.connect(self._run_finished)
         process.errorOccurred.connect(self.error)
+        self.compare_index = compare
         self.cancelled = ""
         self._busy(True)
         self.status.setText("Solving radiation and diffraction for nine frequencies…")
@@ -301,6 +355,17 @@ class HydroDialog(QDialog):
                 return
             data = _read_data(self.directory/"response.json")
             self._show_result(data)
+            if self.compare_index is not None:
+                index = self.compare_index
+                original = self.runs[index]
+                differences = rerun_differences(original, data)
+                if differences:
+                    summary = f"Run {index+1} differs in " + ", ".join(differences) + "."
+                    if "backend" in differences:
+                        summary += f" Backend {original.get('backend')} → {data.get('backend')}."
+                else:
+                    summary = f"Exact match to run {index+1} including stability, coefficients and RAOs."
+                self.status.setText(summary + " " + self.status.text())
             self.runs += (data,)
             self.selected = len(self.runs)-1
             self._history()

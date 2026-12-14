@@ -91,6 +91,14 @@ def response_data(data, spec):
     return q[:,:,0] + 1j*q[:,:,1], diag
 
 
+def rerun_differences(original, current):
+    """Exact comparison of solver records, including provenance, with no new tolerance."""
+    required = {"inputs", "backend", "mesh", "dataset", "centre", "spatial_mass_si",
+                "coefficients", "response", "reciprocity", "periods", "dofs"}
+    return sorted(key for key in required | original.keys() | current.keys()
+                  if key not in original or key not in current or original[key] != current[key])
+
+
 def _check_run(study, pose, data):
     spec = data["inputs"]
     c = dict(mesh=spec["mesh"], heading=spec["heading"], auto="inertia" in spec,

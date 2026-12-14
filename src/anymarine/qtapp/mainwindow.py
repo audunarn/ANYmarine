@@ -215,12 +215,14 @@ class _WelcomeCard(QFrame):
         layout.setSpacing(8)
         title = QLabel("Welcome to ANYmarine")
         title.setObjectName("PanelTitle")
-        text = QLabel("Open a vessel or project, or choose an example to get started.")
+        text = QLabel("Start with the illustrative BULKER hull and lightship, open a saved file or choose a populated example.")
         text.setProperty("role", "hint")
         text.setWordWrap(True)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.open_button = QPushButton("Open project")
+        self.new_loading = QPushButton("New loading study")
+        self.new_loading.setToolTip("Start both conditions without cargo, ballast or additional fixed loads")
         self.vessel_button = QPushButton("Open vessel")
         self.example_button = QPushButton("Examples")
         self.example_button.setProperty("primary", True)
@@ -232,6 +234,7 @@ class _WelcomeCard(QFrame):
             row.addWidget(button)
         layout.addWidget(title)
         layout.addWidget(text)
+        layout.addWidget(self.new_loading)
         layout.addLayout(row)
         self.setFixedWidth(452)
         self.adjustSize()
@@ -323,11 +326,20 @@ class MainWindow(QMainWindow):
         self._next_hint = _ResultLabel('')
         self._next_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hint_layout.addWidget(self._next_hint)
+        self._study_options = QPushButton("Study options…")
+        self._study_options.clicked.connect(self.open_study_run_modes)
+        hint_layout.addWidget(self._study_options)
         self._next_hint_bar.hide()
         self._viewport_layout.insertWidget(0, self._next_hint_bar)
         self._central_stack = QStackedWidget()
         self._central_stack.addWidget(self._viewport)
-        self.setCentralWidget(self._central_stack)
+        central = QWidget()
+        self._workspace_layout = QVBoxLayout(central)
+        self._workspace_layout.setContentsMargins(0, 0, 0, 0)
+        self._workspace_layout.setSpacing(0)
+        self._workspace_layout.addWidget(self._central_stack, 1)
+        self._workflow = None
+        self.setCentralWidget(central)
         from .member_scene import MemberScene
         self._member_scene = MemberScene(self.viewer)
         # Project loads reuse the viewer; only an explicit renderer change replaces it.
@@ -416,6 +428,7 @@ class MainWindow(QMainWindow):
         self._welcome = _WelcomeCard(self._viewport)
         self._welcome.open_button.clicked.connect(lambda: self._open_project())
         self._welcome.example_button.setMenu(self._examples_menu)
+        self._welcome.new_loading.clicked.connect(self._new_loading)
         self._welcome.vessel_button.clicked.connect(lambda: self._vessel_action("open"))
         self._welcome.help_button.clicked.connect(lambda: self._show_loading_help())
         self._tree_placeholder = QLabel('No project open\nUse File > Open project or File > Examples.',
@@ -818,9 +831,7 @@ class MainWindow(QMainWindow):
                 self._stability_host.tabs.currentChanged.connect(self._loading_tab_changed)
                 self._stability_host.bulker_ready.connect(self._connect_loading)
                 self._central_stack.addWidget(self._stability_host)
-            if self._stability_host.bulker is not None and self._stability_host.bulker.result is not None:
-                self._loading_tab_changed()
-            self._vessel_shortcuts(self._vessel_visible())
+            self._loading_tab_changed()
             self._central_stack.setCurrentWidget(self._stability_host)
             self._context_dock.hide()
             return
@@ -958,7 +969,7 @@ class MainWindow(QMainWindow):
         examples_menu = QMenu("&Examples", self)
         self._examples_menu = examples_menu
         from ..study_examples import PRIMARY_EXAMPLES
-        callbacks = (self.open_training_bulker, lambda: self.load_l01_study_example(),
+        callbacks = (lambda: self._new_loading(preset=True), lambda: self.load_l01_study_example(),
                      lambda: self.load_l01_study_example(count=2),
                      lambda: self.load_l01_study_example(moored=True),
                      self.load_cylinder_study_example, self.load_simple_l01_stability_example)
@@ -1023,6 +1034,7 @@ class MainWindow(QMainWindow):
         advanced_menu.addAction(l01_action)
         file_menu.addAction(save_action)
         vessel_menu = file_menu.addMenu("Vessel")
+        vessel_menu.addAction("New loading study on BULKER hull", self._new_loading)
         self._vessel_open = vessel_menu.addAction("Open vessel…", lambda: self._vessel_action("open"))
         self._vessel_save = vessel_menu.addAction("Save vessel", lambda: self._vessel_action("save"))
         self._vessel_as = vessel_menu.addAction("Save vessel as…", lambda: self._vessel_action("as"))
@@ -1274,7 +1286,26 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(self._stability_recording.warning)
 
     def _connect_loading(self):
-        self._stability_host.bulker.changed.connect(self._activate_loading)
+        pane = self._stability_host.bulker
+        pane.changed.connect(self._activate_loading)
+        if pane.geometry is not None:
+            from .vessel_workflow import VesselWorkflow
+            self._workflow = VesselWorkflow(self, pane)
+            self._workflow.hide()
+            self._workspace_layout.insertWidget(0, self._workflow)
+
+    def _new_loading(self, *, preset=False):
+        existing = self._stability_host is not None and self._stability_host.bulker is not None
+        self.open_training_bulker()
+        if preset and not existing:
+            return
+        pane = self._stability_host.bulker
+        if pane is not None:
+            try:
+                if pane.new_loading(preset=preset) and self._workflow is not None:
+                    self._workflow.go("loading")
+            except ServiceError as error:
+                self._notify_warning("Loading study unavailable", str(error))
 
     def _activate_loading(self):
         if self._mode == 'stability':
@@ -1476,6 +1507,9 @@ class MainWindow(QMainWindow):
                            'rao' if count == 1 and not moored else 'model')
 
     def open_study_run_modes(self):
+        if self._workflow is not None and self._vessel_visible():
+            self._workflow.show_options()
+            return
         from ..study_examples import run_modes
         if self._project is None:
             self._notify_info('Study run modes', 'Load a study example first.'); return
@@ -3227,6 +3261,10 @@ class MainWindow(QMainWindow):
     def _vessel_shortcuts(self, active):
         if not hasattr(self, "_vessel_open"):
             return
+        if self._workflow is not None:
+            self._workflow.setVisible(active)
+            if active:
+                self._workflow.refresh()
         self._vessel_save.setEnabled(active)
         self._vessel_as.setEnabled(active)
         for name, action, keys in (("open", self._vessel_open, "Ctrl+O"),
@@ -3306,9 +3344,11 @@ class MainWindow(QMainWindow):
 
     def _show_loading_help(self) -> None:
         self._notify_info('Loading models',
-            '1. Pick a bundled example under File > Examples (or "Examples" on the start screen).\n'
-            '2. Or choose File > Open project... and select project.json of a saved ANYmarine project.\n'
-            '3. Press Play to replay results; Ctrl+F fits the model to the view.\n\n'
+            'New loading study starts with lightship. Examples > Training BULKER includes loads.\n'
+            'Edit loads, check the model and calculate stability. Run or restore Hydro, then review RAOs and Motion.\n'
+            'Save vessel keeps all conditions and results. Use Open vessel to resume.\n'
+            'For mechanical projects, choose File > Open project and select project.json.\n'
+            'Press Play to replay results. Ctrl+F fits the model to the view.\n'
             'Black canvas? Choose View > Renderer > Software (compatible).\n'
             'CAD/mesh-file import is not available yet. Built-in examples are development inputs and remain unqualified.')
 

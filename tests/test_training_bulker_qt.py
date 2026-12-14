@@ -190,6 +190,25 @@ out['mesh_profile']=data['mesh']
     wait()
     assert "Resolution warning" in d.status.text()
     assert d.grid.cell("heave").series()[0].ys[0] == 5
+    original = d.runs[0]
+    d.heading.setCurrentIndex(1)
+    assert not d.rerun.isEnabled()
+    d.history.setCurrentIndex(1)
+    assert d.rerun.isEnabled() and d.heading.currentData() == 180
+    fixture["backend"] = "different"
+    d.rerun.click()
+    assert not d.rerun.isEnabled() and not pane.case.isEnabled()
+    wait()
+    assert d.runs == (original, d.runs[1]) and d.spec == original["inputs"]
+    assert "differs" in d.status.text() and "backend" in d.status.text()
+    flow = window._workflow
+    assert "exceeds 2%" in flow.hint.text()
+    d.view_rao.click()
+    assert window._mode == "rao" and flow.target == "animate"
+    flow.next.click()
+    assert window._mode == "waves" and window._loading_views.timer.isActive()
+    flow.buttons["loading"].click()
+    assert not window._loading_views.timer.isActive()
     d.mode.setCurrentIndex(1)
     assert d.grid.cell("roll").series()[0].ys[0] == pytest.approx(53.130102)
     d.mesh.setCurrentIndex(d.mesh.findData("original"))
@@ -202,6 +221,8 @@ out['mesh_profile']=data['mesh']
     d.stop.click()
     wait()
     assert d.response is None and d.status.text() == "Cancelled"
+    assert not d.animate.isEnabled() and not d.view_rao.isEnabled()
+    assert flow.target == "hydro" and pane.case.isEnabled()
     pane.inputs[1].setValue(100)
     assert all(r.value() == 0 for r in d.radii)
     d.inertia_mode.setCurrentIndex(0)
@@ -361,3 +382,70 @@ def test_blank_start_and_untouched_vessel_roundtrip(window, tmp_path):
     pane.case.setCurrentIndex(1)
     assert pane.study.case == "grain" and pane.result is None
     assert pane.confirm_replace()
+
+
+def test_new_study_navigation_and_replacement(window, tmp_path, monkeypatch):
+    project = window._project
+    window._welcome.new_loading.click()
+    pane, flow = window._stability_host.bulker, window._workflow
+    assert flow.isVisible() and flow.buttons["loading"].isChecked()
+    assert pane.case.isVisibleTo(flow) and pane.path is None
+    assert all(not state.study.holds and not state.study.ballast and len(state.study.fixed) == 1
+               for state in pane.saved.values())
+    assert pane.result is pane.hydro is None
+    window._leave_loading()
+    window._set_mode("stability")
+    flow.buttons["model"].click()
+    assert window._loading_views.mode == "model" and flow.isVisible()
+    flow.buttons["loading"].click()
+    pane.change_rows(2, entry=("Stores", 92, 0, 12, 5000))
+    assert flow.save.text().endswith("*")
+    flow.buttons["model"].click()
+    assert pane.result is None and flow.target == "calculate"
+    flow.next.click()
+    assert pane.result and flow.target == "hydro" and flow.buttons["stability"].isChecked()
+    flow.next.click()
+    assert pane.hydro.isVisible() and pane.hydro.process is None
+    assert not pane.hydro.animate.isEnabled()
+    pane.hydro.close()
+    flow.buttons["waves"].click()
+    assert "Waves only" in flow.hint.text()
+    pane.case.setCurrentIndex(1)
+    assert pane.result is None and flow.target == "calculate"
+    pane.case.setCurrentIndex(0)
+    assert pane.result and flow.target == "hydro"
+    path = tmp_path / "Stores.anyvessel"
+    pane.save_to(path)
+    assert not flow.save.text().endswith("*") and path.name in window._loading_views.title.text()
+    flow.buttons["loading"].click()
+    pane.change_rows(2, remove=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(pane, "confirm_replace", lambda: False)
+        window._examples_menu.actions()[0].trigger()
+        assert pane.path == path and not pane.study.holds
+        patch.setattr(pane, "confirm_replace", lambda: True)
+        window._examples_menu.actions()[0].trigger()
+        assert pane.path is None and len(pane.study.holds) == 5
+    assert pane.open_from(path) and pane.result and pane.study.fixed[-1].name == "Stores"
+    assert flow.target == "hydro"
+    window._leave_loading()
+    assert flow.isHidden() and window._project is project
+    window._set_mode("stability")
+    assert flow.isVisible() and pane.path == path
+
+
+def test_recalculate_preserves_undisplayed_precision(window, tmp_path):
+    from anymarine.vessel_file import Condition, write_vessel
+    window.open_training_bulker()
+    pane = window._stability_host.bulker
+    holds = [h.kg for h in pane.study.holds]
+    holds[0] -= 1.125
+    fractions = [0.123456] + list(pane.study.fractions[1:])
+    study, result = pane.service.training_bulker("ore", holds, fractions, allow_reference=True)
+    path = tmp_path / "precise.anyvessel"
+    write_vessel(path, "ore", False, dict(pane.saved, ore=Condition(study, result)), pane.service)
+    assert pane.open_from(path)
+    pane.run.click()
+    assert pane.study == study and pane.result == result
+    pane.inputs[1].setValue(8000)
+    assert pane.study.holds[0].kg == holds[0] and pane.study.fractions[0] == fractions[0]

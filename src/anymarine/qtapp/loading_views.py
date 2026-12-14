@@ -2,7 +2,7 @@
 import numpy as np
 from PySide6.QtCore import QElapsedTimer, QSignalBlocker, QTimer, Qt
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton,
-                               QSlider, QStackedWidget, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 from any3dview import MeshArrays, create_viewer
 from any3dview.qt import QtViewerHostAdapter
 
@@ -27,14 +27,15 @@ class LoadingViews(QWidget):
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         self.title = QLabel()
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setMinimumWidth(0)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        pane.document_changed.connect(self._update_title)
         self.title.setStyleSheet("font-size:17px;font-weight:600;color:#16455d")
         bar.addWidget(self.title, 1)
-        for name, action in (("Edit loading", window.open_training_bulker),
-                             ("Hydro && RAO…", pane.open_hydro),
-                             ("Return to project", window._leave_loading)):
-            button = QPushButton(name)
-            button.clicked.connect(action)
-            bar.addWidget(button)
+        back = QPushButton("Return to project")
+        back.clicked.connect(window._leave_loading)
+        bar.addWidget(back)
         layout.addLayout(bar)
         self.detail = QLabel()
         self.detail.setWordWrap(True)
@@ -63,6 +64,10 @@ class LoadingViews(QWidget):
         self.calculate = QPushButton("Calculate stability")
         self.calculate.clicked.connect(pane.ensure_equilibrium)
         self.quantity = QComboBox()
+        self.heading.setAccessibleName("Wave heading")
+        self.period.setAccessibleName("Wave period")
+        self.quantity.setAccessibleName("RAO display")
+        self.slider.setAccessibleName("Wave cycle")
         self.quantity.addItems(["Amplitude", "Phase"])
         self.quantity.currentIndexChanged.connect(self._curves)
         for widget in (self.heading, self.period, self.animate, self.play, self.fit, self.calculate, self.quantity):
@@ -151,13 +156,18 @@ class LoadingViews(QWidget):
     def _curves(self):
         self.hydro.draw_grid(self.grid, self.quantity.currentIndex() == 1)
 
+    def _update_title(self):
+        pane = self.pane
+        self.title.setText(f"{pane.document.text()}   /   {pane.case.currentText()}   /   {pane.study.total.kg/1000:,.2f} t")
+        self.title.setToolTip(self.title.text())
+
     def refresh(self):
         self._curves()
         if self.mode is None:
             return
         s, result = self.pane.study, self.pane.result
         waves, rao = self.mode == "waves", self.mode == "rao"
-        self.title.setText(f"Training BULKER   /   {s.case.title()}   /   {s.total.kg/1000:,.2f} t")
+        self._update_title()
         text = (f"{len(s.holds)} holds   ·   {len(s.ballast)} tanks   ·   {len(s.fixed)} fixed loads"
                 f"   ·   KG {s.total.z:.3f} m")
         if result:

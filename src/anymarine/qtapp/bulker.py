@@ -126,7 +126,7 @@ class Drawing(QWidget):
     def __init__(self, pane, chart=False):
         super().__init__()
         self.pane, self.chart = pane, chart
-        self.setMinimumHeight(170 if chart else 198)
+        self.setMinimumHeight(152 if chart else 162)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, event):
@@ -249,6 +249,8 @@ class AddLoadDialog(QDialog):
 
 class BulkerPane(QScrollArea):
     changed = Signal()
+    document_changed = Signal()
+    navigate = Signal(str)
 
     def __init__(self, service, recorder=None):
         super().__init__()
@@ -267,9 +269,10 @@ class BulkerPane(QScrollArea):
         self.setWidget(body)
         outer = QVBoxLayout(body)
         outer.setContentsMargins(14, 10, 14, 12)
-        outer.setSpacing(9)
+        outer.setSpacing(6)
         top = QHBoxLayout()
-        top.addWidget(label("Training BULKER", "title"))
+        self.title = label("Training BULKER", "title")
+        top.addWidget(self.title)
         self.vessel = QPushButton("Vessel")
         menu = QMenu(self.vessel)
         menu.addAction("Open vessel…", self.open_vessel)
@@ -278,15 +281,18 @@ class BulkerPane(QScrollArea):
         self.vessel.setMenu(menu)
         top.addWidget(self.vessel)
         self.case = QComboBox()
+        self.case.setAccessibleName("Loading condition")
         self.case.addItem("Iron ore", "ore")
         self.case.addItem("Grain", "grain")
         self.case.setMinimumWidth(125)
         top.addWidget(self.case)
-        self.reset = QPushButton("Reset preset")
+        self.reset = QPushButton("Restore preset")
+        self.reset.setToolTip("Replace only this condition with its original training loads")
         top.addWidget(self.reset)
         top.addStretch()
-        self.live = QCheckBox("Live model")
-        self.run = QPushButton("Calculate model")
+        self.live = QCheckBox("Live stability")
+        self.live.setToolTip("Recalculate equilibrium and GZ after each load edit. Hydro runs separately.")
+        self.run = QPushButton("Calculate stability")
         self.run.setObjectName("calculate")
         self.hydro_button = QPushButton("Hydro && RAO…")
         self.hydro_button.clicked.connect(self.open_hydro)
@@ -298,7 +304,7 @@ class BulkerPane(QScrollArea):
         self.document.setTextFormat(Qt.TextFormat.PlainText)
         self.document.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         info.addWidget(self.document, 1)
-        info.addWidget(label("Illustrative hull  ·  NAPA training loads  ·  Positive trim by bow, heel to starboard  ·  Teaching only"))
+        info.addWidget(label("Illustrative hull  ·  NAPA preset comparison  ·  Positive trim by bow, heel to starboard  ·  Teaching only"))
         outer.addLayout(info)
         strip = QHBoxLayout()
         self.metrics = []
@@ -319,6 +325,7 @@ class BulkerPane(QScrollArea):
         columns.addWidget(self.ship, 0, 0)
         columns.addWidget(self.plot, 0, 1)
         left, right = QTabWidget(), QTabWidget()
+        self.comparison = right
         editor = QWidget()
         edit_layout = QVBoxLayout(editor)
         edit_layout.setContentsMargins(0, 0, 0, 0)
@@ -339,8 +346,8 @@ class BulkerPane(QScrollArea):
         columns.setColumnStretch(1, 5)
         columns.setRowStretch(0, 4)
         columns.setRowStretch(1, 6)
-        left.setMinimumSize(510, 262)
-        right.setMinimumSize(420, 305)
+        left.setMinimumSize(475, 186)
+        right.setMinimumSize(390, 228)
         outer.addLayout(columns, 1)
         self.cargo = table(["Hold", "Load (t)", "Capacity %", "LCG (m)", "KG (m)"], len(study.holds))
         self.cargo.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
@@ -362,8 +369,9 @@ class BulkerPane(QScrollArea):
             self.add_button.setToolTip("Update ANYstability for editable compartments")
             self.remove_button.hide()
         self.compare = table(["Quantity", "Model", "NAPA", "Δ"], 9)
+        self.compare.setToolTip("NAPA values are published comparison data. Calculate stability reruns the illustrative model.")
         self.replay = table(["Preset totals", "Replay", "NAPA", "Δ"], 4)
-        right.addTab(self.compare, "Model comparison")
+        right.addTab(self.compare, "Stability vs preset")
         right.addTab(self.replay, "Weight check")
         self.details = label("")
         self.details.setWordWrap(True)
@@ -427,7 +435,7 @@ class BulkerPane(QScrollArea):
                 spin.setRange(0, 100)
                 spin.setSingleStep(250 if widget is self.cargo else 5)
                 spin.setKeyboardTracking(False)
-                spin.valueChanged.connect(self._edit)
+                spin.valueChanged.connect(lambda value, index=len(self.inputs): self._edit(index))
                 spin.installEventFilter(self)
                 widget.setCellWidget(i, 1, spin)
                 self.inputs.append(spin)
@@ -496,7 +504,7 @@ class BulkerPane(QScrollArea):
         self._rebuild()
         self._restore_controls()
         self.status.setText("Retained equilibrium and GZ · teaching model" if self.result else
-                            "Choose Calculate model or Live model for hydrostatics.")
+                            "Choose Calculate stability or enable Live stability.")
         self._render()
         if self.hydro or state.runs or state.controls != settings():
             self.hydro_dialog().restore(state)
@@ -513,6 +521,25 @@ class BulkerPane(QScrollArea):
         self.path = Path(path)
         self.document.setText(self.path.name)
         self.document.setToolTip(str(self.path))
+        self.document_changed.emit()
+
+    def new_loading(self, *, preset=False):
+        if self._running():
+            raise ServiceError("Finish or cancel hydro before starting a new study.")
+        options = {} if preset else dict(holds_kg=(), ballast_fractions=(), layout=((), (), (0,)))
+        states = {key: Condition(self.service.training_bulker(key, **options)[0]) for key in self.saved}
+        if not self.confirm_replace():
+            return False
+        self.path = None
+        self.document.setText("Unsaved vessel")
+        self.document.setToolTip("")
+        self.saved = states.copy()
+        self._clean = states
+        with QSignalBlocker(self.live):
+            self.live.setChecked(False)
+        self.tabs.setCurrentIndex(0)
+        self._restore_state(states[self.case.itemData(0)])
+        return True
 
     def save_vessel(self, save_as=False):
         path = None if save_as else self.path
@@ -593,17 +620,20 @@ class BulkerPane(QScrollArea):
         except ServiceError as error:
             self.status.setText(str(error))
 
-    def _edit(self):
-        self._refresh(self.live.isChecked())
+    def _edit(self, index):
+        self._refresh(self.live.isChecked(), edited=index)
 
-    def _refresh(self, solve):
+    def _refresh(self, solve, *, edited=None):
+        # The two-decimal widgets are a display, not the source for untouched inputs.
         n = len(self.study.holds)
-        holds = tuple(round(spin.value()*1000, 3) for spin in self.inputs[:n])
-        tanks = tuple(spin.value()/100 for spin in self.inputs[n:])
+        holds = tuple(round(self.inputs[i].value()*1000, 3) if i == edited else h.kg
+                      for i, h in enumerate(self.study.holds))
+        tanks = tuple(self.inputs[i+n].value()/100 if i+n == edited else fraction
+                      for i, fraction in enumerate(self.study.fractions))
         args = (self.study.case, holds, tanks)
         options = {"layout": self.study.layout} if getattr(self.study, "custom", False) else {}
         self.result = None
-        message = "Choose Calculate model or Live model for hydrostatics. NAPA columns retain the original preset."
+        message = "Choose Calculate stability or enable Live stability. NAPA columns show the original preset."
         code = f"bulker, preview = service.training_bulker{args!r}"
         if options:
             code = code[:-1]+f", layout={self.study.layout!r})"
@@ -638,6 +668,7 @@ class BulkerPane(QScrollArea):
 
     def _render(self):
         s, r = self.study, self.result
+        self.title.setText("BULKER hull" if getattr(s, "custom", False) else "Training BULKER")
         g, ref = s.total, s.reference
         for i, hold in enumerate(s.holds):
             row(self.cargo, i, hold.name, None, f"{100*hold.kg/s.limits_kg[i]:.1f}",

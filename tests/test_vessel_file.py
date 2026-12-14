@@ -51,6 +51,15 @@ def vessel(tmp_path):
 def test_all_results_round_trip(vessel):
     path, states, svc = vessel
     assert vf.read_vessel(path, svc) == ("ore", False, states)
+    saved = vf.read_vessel(path, svc)[2]["ore"]
+    for run in saved.runs:
+        spec = run["inputs"]
+        controls = dict(saved.controls, mesh=spec["mesh"], heading=spec["heading"],
+                        auto="inertia" in spec, radii=spec.get("radii", [0., 0., 0.]))
+        repeated = make_run(saved.study, saved.result, controls)
+        assert not vf.rerun_differences(run, repeated)
+        repeated["response"][0][0][1] += 1e-13
+        assert vf.rerun_differences(run, repeated) == ["response"]
 
 
 @pytest.mark.parametrize("bad", ["checksum", "format", "layout", "stability", "response",

@@ -7,6 +7,44 @@ The app starts empty. Choose **Examples → Training BULKER** from the welcome
 screen or **File → Examples**. **Ctrl+7** returns to Stability without loading
 an example automatically.
 
+### Follow a loading study
+
+**New loading study** on the welcome screen or under **File → Vessel** starts
+with the illustrative BULKER hull and lightship in both conditions. The
+condition sets the cargo density. Use **Examples → Training BULKER** for
+populated conditions or **Open vessel** to resume your own file.
+
+| Step | What to do |
+| --- | --- |
+| Loading | Choose the condition. Add or remove cargo holds, tanks and fixed loads in their tabs. |
+| 3D model | Inspect the arrangement. Check placement and overlaps before calculation. |
+| Stability | Choose **Calculate stability** to obtain equilibrium and the GZ curve. The NAPA columns always describe the original preset. |
+| Hydro | Choose automatic or manual radii, heading and mesh. Run hydro explicitly or select a retained run. |
+| RAOs | Review amplitudes and phases. Check the reciprocity warning before using the curves. |
+| Motion | Choose a period and play the vessel response or scrub the wave cycle. Without a matching response only waves are available after equilibrium. |
+
+Use the numbered controls to revisit any step. Loading and Stability share
+the same editor. The blue action follows the active condition. An asterisk
+on **Save vessel** marks changed study data. **Jobs → Study run modes** lists
+the steps for the current vessel. The **Vessel** menu also switches to other
+studies or back to the mechanical project, which has separate run options.
+
+### Reproduce a calculation
+
+Choose **Hydro → Run history**, select a run and press **Rerun and compare**.
+Selection restores the mesh, heading and automatic tensor or manual radii.
+The app checks the original loading and repeats equilibrium and GZ before
+starting a new hydro solve. Untouched inputs retain their full stored
+precision, even when a table shows fewer decimals.
+
+A successful solve adds a run alongside the original. The dialog reports
+an exact match only when the solver records agree, including the coefficients,
+complex responses, reciprocity diagnostics, mesh and dataset hashes and backend
+version. Otherwise it lists the fields that differ. A different numerical
+environment can change the result. Agreement does not establish convergence.
+The published NAPA columns are external comparisons, separate from these
+calculations. Opening the built-in example itself starts with inputs only.
+
 ### Save and reopen a vessel
 
 Use **Vessel → Save vessel** or **Ctrl+S** in the editor or linked views.
@@ -39,7 +77,7 @@ Use **Add hold**, **Add tank** or **Add load** in the relevant tab. Select a
 row and use **Remove selected** to delete it. Structural lightship stays in
 the ledger. You can remove every hold and tank. The teaching model accepts
 up to 64 rows per group. Each case keeps its own arrangement in memory.
-**Reset preset** restores all original rows for that case. Saving the
+**Restore preset** restores all original rows for that case. Saving the
 mechanical project does not save the vessel.
 
 Give each new entry a unique name. X runs forward from aft, Y is positive to
@@ -73,8 +111,8 @@ The plan shows the full tank footprints shaded by fill. P and S mean port
 and starboard. Both projections scale independently to fit the display.
 The loading snapshot supplies the hull outlines, dimensions, names, centres
 and fills. An older owner without these inputs shows an update message.
-**Reset preset**
-resets only the selected case. **Calculate model** runs once and **Live model**
+**Restore preset**
+resets only the selected case. **Calculate stability** runs once and **Live stability**
 opts in to recalculation on changes. A refused or edited load clears old results.
 
 The NAPA columns come from Henri Rautomäki (2022), appendices
