@@ -278,6 +278,110 @@ out['mesh_profile']=data['mesh']
     d.close()
 
 
+def test_heading_table_batch_run_display_and_all_or_nothing(window, monkeypatch, tmp_path):
+    import json
+    import numpy as np
+    from PySide6.QtCore import QElapsedTimer, QProcess
+    from anymarine.qtapp import bulker_rao as ui
+    from anymarine import bulker_rao as model
+
+    window._examples_menu.actions()[0].trigger()
+    pane = window._stability_host.bulker
+    window._workflow.buttons["rao"].click()
+    window._loading_views.edit_headings.click()
+    d = pane.hydro
+    assert d.isVisible() and d.table.isVisible()
+    assert d.table.rowCount() == 5 and not d.batch_on.isChecked() and "headings" not in d.controls()
+    script = tmp_path/"fixture.py"
+    script.write_text("""import json,sys,pathlib
+p=pathlib.Path(sys.argv[1])
+data=json.loads((p/'inputs.json').read_text())
+cfg=json.loads(sys.argv[2])
+if data['heading']==cfg.get('fail'):
+    sys.exit('solver failed')
+out=dict(cfg['base'])
+out['inputs']=data
+out['mesh_profile']=data['mesh']
+out['response']=[[[data['heading'],1]]*6]*len(out['periods'])
+if data['heading']==cfg.get('wrong'):
+    out['inputs']=dict(data,heading=0)
+(p/'response.json').write_text(json.dumps(out))
+""")
+    cfg = dict(base=dict(periods=model.PERIODS, dofs=model.DOFS, panels=model.panel_count("section3"),
+                         reciprocity=dict(exceeds=False, added_mass=dict(max=.01),
+                                          radiation_damping=dict(max=.01))))
+    launched = []
+    class Child(QProcess):
+        def start(self, exe, args):
+            launched.append(args[-1])
+            return super().start(exe, [str(script), args[-1], json.dumps(cfg)])
+    monkeypatch.setattr(ui, "QProcess", Child)
+
+    def wait():
+        timer = QElapsedTimer()
+        timer.start()
+        while d.process is not None and timer.elapsed() < 20000:
+            QApplication.processEvents()
+        assert d.process is None
+
+    d.inertia_mode.setCurrentIndex(1)
+    for control, x in zip(d.radii, (12, 48, 49)):
+        control.setValue(x)
+    d.table.item(0, 0).setText("nan")
+    assert d.batch_on.isChecked() and not d.run.isEnabled() and "below 360" in d.status.text()
+    with pytest.raises(ValueError, match="heading table"):
+        pane.save_to(tmp_path/"invalid.anyvessel")
+    d.table.item(0, 0).setText("22.5")
+    d.table.item(1, 0).setText("22.5")
+    assert not d.run.isEnabled() and "twice" in d.status.text()
+    d.table.item(1, 0).setText("135")
+    assert d.run.isEnabled()
+    assert [d.heading.itemData(i) for i in range(d.heading.count())] == [22.5, 135, 90, 45, 0]
+    d.run.click()
+    assert d.process is not None and not d.table.isEnabled() and not d.add_heading.isEnabled()
+    wait()
+    assert launched[0] != launched[1] and len(launched) == 5
+    assert len(d.runs) == 1 and d.runs[0]["headings"] == [22.5, 135, 90, 45, 0]
+    assert "heading" not in d.runs[0]["inputs"] and d.selected == 0
+    first = d.response.copy()
+    assert d.grid.cell("heave").series()[0].ys[0] == pytest.approx(np.hypot(22.5, 1))
+    # Every calculated heading is displayed without a rerun or invalidation.
+    d.table.setCurrentCell(2, 0)
+    assert d.heading.currentData() == 90
+    assert d.selected == 0 and len(d.runs) == 1 and not np.array_equal(d.response, first)
+    assert d.grid.cell("heave").series()[0].ys[0] == pytest.approx(np.hypot(90, 1))
+    assert d.controls()["headings"] == [22.5, 135, 90, 45, 0] and d.controls()["heading"] == 90
+    window._set_mode("waves")
+    view = window._loading_views
+    assert [view.heading.itemData(i) for i in range(view.heading.count())] == [22.5, 135, 90, 45, 0]
+    view.heading.setCurrentIndex(view.heading.findData(22.5))
+    assert d.table.currentRow() == 0 and len(launched) == 5
+    assert d.selected == 0 and d.heading.currentData() == 22.5 and d.response is not None
+    assert view.motion is not None
+    window._leave_loading()
+    # A failed, wrong or cancelled heading keeps no partial result.
+    count = len(d.runs)
+    for key, value in (("fail", 90), ("wrong", 45)):
+        cfg[key] = value
+        d.run.click()
+        wait()
+        assert d.response is None and d.batch is None and len(d.runs) == count and d.selected == -1
+        cfg.pop(key)
+    d.run.click()
+    d.stop.click()
+    wait()
+    assert d.response is None and len(d.runs) == count and d.status.text() == "Cancelled"
+    # Single-heading mode and its presets are untouched.
+    d.batch_on.setChecked(False)
+    assert [d.heading.itemData(i) for i in range(d.heading.count())] == [180, 135, 90, 45, 0]
+    assert "headings" not in d.controls()
+    d.history.setCurrentIndex(1)
+    assert d.batch_on.isChecked() and d.selected == 0 and d.response is not None
+    d.presets.activated.emit(2)
+    assert d.table.rowCount() == 8 and d.response is None
+    d.close()
+
+
 def test_variable_rows_switch_reset_and_empty(window):
     from anymarine.qtapp.bulker import AddLoadDialog
     window.open_training_bulker()
@@ -471,3 +575,36 @@ def test_recalculate_preserves_undisplayed_precision(window, tmp_path):
     assert pane.study == study and pane.result == result
     pane.inputs[1].setValue(8000)
     assert pane.study.holds[0].kg == holds[0] and pane.study.fractions[0] == fractions[0]
+
+
+@pytest.mark.parametrize("topology, prefix", [("quad_first", "prism1"), ("triangles", "tri1")])
+def test_panel_manager_custom_recipe_roundtrip(window, monkeypatch, tmp_path, topology, prefix):
+    pytest.importorskip("anymesher.marine_panels")
+    pytest.importorskip("anyfileio.panel_mesh")
+    pytest.importorskip("anyhydro")
+    from anymarine.qtapp.panel_model import MeshDialog
+    window._examples_menu.actions()[0].trigger()
+    pane = window._stability_host.bulker
+    d = pane.hydro_dialog()
+    d._set_mesh_profile("original")
+    d._set_table([180, 22.5])
+    d._table_edited()
+
+    def preview(dialog):
+        assert dialog.headings == (180, 22.5)
+        dialog.topology.setCurrentIndex(dialog.topology.findData(topology))
+        dialog.spins[2].setValue(8)
+        assert dialog.remesh()
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(MeshDialog, "exec", preview)
+    window._workflow.panels.click()
+    assert d.mesh.currentData() == prefix+"-5-22-8-4-0"
+    path = tmp_path / "panels.anyvessel"
+    pane.save_to(path)
+    d._set_mesh_profile("original")
+    monkeypatch.setattr(pane, "confirm_replace", lambda: True)
+    assert pane.open_from(path)
+    assert pane.hydro.controls()["mesh"] == prefix+"-5-22-8-4-0"
+    assert pane.hydro.controls()["headings"] == [180, 22.5]

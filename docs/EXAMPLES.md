@@ -1,11 +1,18 @@
 # Marine study examples
 
+For your own files, use [Start a study](STUDY_START.md) to open a blank study. Choose panels, loading or existing results directly, or select a guided start.
+
 File > Examples contains six primary studies. Historical demonstrations and the
 local L01 comparison remain under Advanced examples. Loading creates unsaved
 inputs and never executes a solver. Jobs > Study run modes reports input readiness
 and opens existing public job routes; provider admission still applies.
 
 1. **Training BULKER** opens the editable iron ore and grain conditions.
+   Open [**Panels…**](PANEL_MODEL.md) to inspect the equilibrium hull and lid,
+   choose quad-first or triangle panels, size the grid and export to OrcaWave.
+   Choose **Hydro** to edit the propagation headings and run the whole table.
+   Select a completed row to see its six RAO plots. **Edit headings…** in
+   RAOs or Motion opens the same table. See [multi-heading runs](STABILITY.md#several-headings-in-one-run).
    Use the [vessel workflow](STABILITY.md#save-and-reopen-a-vessel) to save
    both conditions and their calculated stability and hydro results.
 2. **L01 single vessel:** local validated comparison geometry, actual mass, and

@@ -215,12 +215,15 @@ class _WelcomeCard(QFrame):
         layout.setSpacing(8)
         title = QLabel("Welcome to ANYmarine")
         title.setObjectName("PanelTitle")
-        text = QLabel("Start with the illustrative BULKER hull and lightship, open a saved file or choose a populated example.")
+        text = QLabel("Choose a workflow for panels, loading or existing results. You can also open a saved study below.")
         text.setProperty("role", "hint")
         text.setWordWrap(True)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.open_button = QPushButton("Open project")
+        self.start_study = QPushButton("Start a study…")
+        self.start_study.setProperty("primary", True)
+        self.start_study.setToolTip("Start from panels, loading, OrcaWave or OrcaFlex results")
         self.new_loading = QPushButton("New loading study")
         self.new_loading.setToolTip("Start both conditions without cargo, ballast or additional fixed loads")
         self.vessel_button = QPushButton("Open vessel")
@@ -234,6 +237,7 @@ class _WelcomeCard(QFrame):
             row.addWidget(button)
         layout.addWidget(title)
         layout.addWidget(text)
+        layout.addWidget(self.start_study)
         layout.addWidget(self.new_loading)
         layout.addLayout(row)
         self.setFixedWidth(452)
@@ -428,6 +432,7 @@ class MainWindow(QMainWindow):
         self._welcome = _WelcomeCard(self._viewport)
         self._welcome.open_button.clicked.connect(lambda: self._open_project())
         self._welcome.example_button.setMenu(self._examples_menu)
+        self._welcome.start_study.clicked.connect(self.start_study)
         self._welcome.new_loading.clicked.connect(self._new_loading)
         self._welcome.vessel_button.clicked.connect(lambda: self._vessel_action("open"))
         self._welcome.help_button.clicked.connect(lambda: self._show_loading_help())
@@ -966,6 +971,8 @@ class MainWindow(QMainWindow):
         save_action.triggered.connect(self._save_project)
         file_menu.addAction(new_action)
         file_menu.addAction(open_action)
+        file_menu.addAction("Start a study…", self.start_study)
+        file_menu.addAction("Extract RAOs or pressures…", lambda: self.start_study(route=3))
         file_menu.addAction("Open OrcaWave RAOs…", self.open_orcawave_raos)
         examples_menu = QMenu("&Examples", self)
         self._examples_menu = examples_menu
@@ -1089,6 +1096,8 @@ class MainWindow(QMainWindow):
         jobs_menu.addAction(run_native_action)
         jobs_menu.addAction(run_hams_action)
         jobs_menu.addAction(static_action)
+        panels = jobs_menu.addAction("Manage panels…")
+        panels.triggered.connect(self._manage_panels)
         jobs_menu.addSeparator()
         jobs_menu.addAction(import_hydro_action)
         jobs_menu.addAction(import_derived_action)
@@ -1608,6 +1617,14 @@ class MainWindow(QMainWindow):
             self._diagnostics.appendPlainText(f'{fallback_note}; showing the older prepared comparison {path.name} instead.')
         self._remember_l01_reference(path)
         self._show_external_reference(data, path, shown)
+
+    def start_study(self, checked=False, *, route=None, source=None):
+        from .study_start import StudyStart
+        dialog = StudyStart(self, route)
+        if source:
+            dialog.set_source(source)
+        dialog.exec()
+        dialog.deleteLater()
 
     def open_orcawave_raos(self) -> None:
         from ..orcawave import read_raos
@@ -3291,6 +3308,34 @@ class MainWindow(QMainWindow):
                                    ("save", self._vessel_save, "Ctrl+S")):
             self._actions[name].setShortcut("" if active else keys)
             action.setShortcut(keys if active else "")
+
+    def _manage_panels(self):
+        if self._vessel_visible():
+            self._stability_host.bulker.hydro_dialog().open_mesh()
+            return
+        project = self._project
+        if project is None or not project.bodies:
+            self.statusBar().showMessage("Open a project with bodies to view its panels.")
+            return
+
+        def locked():
+            return bool(self._reference_binding or self._l01_rao_inputs is not None
+                        or self._job_manager.active_jobs() or self._rao.busy)
+
+        try:
+            from .panel_model import ProjectMeshDialog
+            dialog = ProjectMeshDialog(project, self, read_only=locked())
+        except (ImportError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Panels unavailable", str(exc))
+            return
+        try:
+            if dialog.exec() and dialog.candidate is not None:
+                if locked() or project is not self._project:
+                    QMessageBox.warning(self, "Panels", "Project changed. Reopen the panel manager.")
+                    return
+                self._mark_edited(dialog.candidate)
+        finally:
+            dialog.deleteLater()
 
     def _vessel_visible(self):
         host = self._stability_host

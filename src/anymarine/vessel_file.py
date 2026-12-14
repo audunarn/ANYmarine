@@ -8,7 +8,8 @@ import tempfile
 
 import numpy as np
 
-from .bulker_rao import DOFS, PERIODS, MESHES, automatic_inertia, body_frame, loading_mass, panel_count
+from .bulker_rao import (DOFS, MAX_HEADINGS, PERIODS, automatic_inertia, body_frame,
+                         heading_spec, loading_mass, mesh_parameters, mesh_topology, panel_count, valid_heading)
 
 FORMAT = "anymarine.training-bulker.v1"
 MAX_BYTES = 32 * 1024 * 1024
@@ -56,7 +57,12 @@ def _unique(items):
 
 def run_inputs(study, controls):
     spec = dict(case=study.case, holds=[h.kg for h in study.holds],
-                ballast=list(study.fractions), heading=controls["heading"], mesh=controls["mesh"])
+                ballast=list(study.fractions), mesh=controls["mesh"])
+    # Optional ordered table: batch inputs carry headings instead of heading.
+    if "headings" in controls:
+        spec["headings"] = list(controls["headings"])
+    else:
+        spec["heading"] = controls["heading"]
     if getattr(study, "custom", False):
         spec["layout"] = json.loads(_json(study.layout))
     if controls["auto"]:
@@ -67,9 +73,15 @@ def run_inputs(study, controls):
 
 
 def validate_controls(c):
-    _require(type(c) is dict and c.keys() == settings().keys())
-    _require(type(c["mesh"]) is str and c["mesh"] in MESHES)
-    _require(type(c["heading"]) is int and c["heading"] in (0, 45, 90, 135, 180))
+    keys = set(settings())
+    _require(type(c) is dict and set(c) in (keys, keys | {"headings"}))
+    mesh_parameters(c["mesh"])
+    _require(valid_heading(c["heading"]))
+    if "headings" in c:
+        table = c["headings"]
+        _require(type(table) is list and 1 <= len(table) <= MAX_HEADINGS
+                 and all(valid_heading(h) for h in table) and len(set(table)) == len(table)
+                 and c["heading"] in table, "Invalid heading table")
     _require(type(c["auto"]) is bool and type(c["phase"]) is bool)
     r = c["radii"]
     _require(type(r) is list and len(r) == 3 and all(
@@ -91,8 +103,43 @@ def response_data(data, spec):
     return q[:,:,0] + 1j*q[:,:,1], diag
 
 
+def batch_data(data, spec):
+    """Validate one ordered multi-heading wrapper. Returns {heading: complex RAO}, diagnostic."""
+    headings = spec.get("headings")
+    _require(type(headings) is list and "heading" not in spec and isinstance(data, dict)
+             and set(data) == {"inputs", "headings", "runs"} and data["inputs"] == spec
+             and data["headings"] == headings and type(data["runs"]) is list
+             and len(data["runs"]) == len(headings) and headings, "Stale or incompatible BULKER batch")
+    _require(all(valid_heading(h) for h in headings) and len(set(headings)) == len(headings),
+             "Invalid heading table")
+    responses, diagnostics = {}, []
+    for heading, run in zip(headings, data["runs"]):
+        # Each record must answer exactly its own heading, in table order.
+        responses[heading], diag = response_data(run, heading_spec(spec, heading))
+        first = data["runs"][0]
+        _require(all(run.get(k) == first.get(k) for k in ("mesh", "lid_mesh")),
+                 "Headings use different panel meshes")
+        diagnostics.append(diag)
+    maxima = {key: max(d[key]["max"] for d in diagnostics) for key in ("added_mass", "radiation_damping")}
+    combined = dict(exceeds=any(d["exceeds"] for d in diagnostics),
+                    added_mass=dict(max=maxima["added_mass"]),
+                    radiation_damping=dict(max=maxima["radiation_damping"]))
+    return responses, combined
+
+
 def rerun_differences(original, current):
     """Exact comparison of solver records, including provenance, with no new tolerance."""
+    if "runs" in original or "runs" in current:
+        if "runs" not in original or "runs" not in current:
+            return ["inputs"]
+        found = {key for key in ("inputs", "headings") if original.get(key) != current.get(key)}
+        first, second = original["runs"], current["runs"]
+        if len(first) != len(second):
+            found.add("runs")
+        else:
+            for heading, a, b in zip(original["headings"], first, second):
+                found.update(f"{heading}°:{key}" for key in rerun_differences(a, b))
+        return sorted(found)
     required = {"inputs", "backend", "mesh", "dataset", "centre", "spatial_mass_si",
                 "coefficients", "response", "reciprocity", "periods", "dofs"}
     return sorted(key for key in required | original.keys() | current.keys()
@@ -100,6 +147,21 @@ def rerun_differences(original, current):
 
 
 def _check_run(study, pose, data):
+    spec = data["inputs"]
+    if "headings" in spec:
+        c = dict(mesh=spec["mesh"], heading=spec["headings"][0], headings=list(spec["headings"]),
+                 auto="inertia" in spec, radii=spec.get("radii", [0., 0., 0.]), phase=False)
+        validate_controls(c)
+        expected = run_inputs(study, c)
+        _require(spec == expected, "Hydro inputs do not match loading")
+        batch_data(data, expected)
+        for run in data["runs"]:
+            _check_single(study, pose, run)
+        return
+    _check_single(study, pose, data)
+
+
+def _check_single(study, pose, data):
     spec = data["inputs"]
     c = dict(mesh=spec["mesh"], heading=spec["heading"], auto="inertia" in spec,
              radii=spec.get("radii", [0., 0., 0.]), phase=False)
@@ -110,10 +172,13 @@ def _check_run(study, pose, data):
     _require(diag["threshold"] == .02 and diag["scale_floor"] == .001)
     _require(data["status"] == "unqualified training response" and data["units"] == "m/m, rad/m")
     _require(data["convention"] == "x(t) = Re{X * exp(-i*omega*t)}")
-    ends, middle, beam, _, _ = MESHES[c["mesh"]]
-    _require(data["lid_panels"] == (2*ends+middle)*beam and
+    ends, middle, beam, _, _ = mesh_parameters(c["mesh"])
+    lid_count = (2*ends+middle)*beam
+    if mesh_topology(c["mesh"]) == "triangles":
+        lid_count = 2*(lid_count-beam)
+    _require(data["lid_panels"] == lid_count and
              data["wet_panels"]+data["lid_panels"] == data["panels"])
-    for key in ("dataset", "mesh"):
+    for key in ("dataset", "mesh", "lid_mesh") if "lid_mesh" in data else ("dataset", "mesh"):
         _require(isinstance(data[key], str) and len(data[key]) == 64
                  and all(ch in "0123456789abcdef" for ch in data[key]))
     mid = max(x for x, _ in study.arrangement.plan)/2

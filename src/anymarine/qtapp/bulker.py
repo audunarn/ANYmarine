@@ -512,6 +512,8 @@ class BulkerPane(QScrollArea):
     def save_to(self, path):
         if self._running():
             raise ValueError("Wait for hydro to finish or cancel the run before saving.")
+        if self.hydro and self.hydro.batch_on.isChecked() and self.hydro.table_error:
+            raise ValueError(f"Correct the heading table before saving. {self.hydro.table_error}")
         states = self._states()
         write_vessel(path, self.study.case, self.live.isChecked(), states, self.service)
         self._clean = states
