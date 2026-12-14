@@ -224,10 +224,10 @@ def test_parser_wires_donor_build_and_install_extra():
     parser = tool.build_parser()
     donor = parser.parse_args(
         ["donor-build", "--donor", "ANYgeometry=C:/Github/ANYgeometry",
-         "--donor", "ANYmesh=C:/Github/ANYmesh",
+         "--donor", "ANYmesh=C:/Github/ANYmesher",
          "--output-dir", "o", "--build-dir", "b"])
     assert donor.command == "donor-build" and donor.donor == [
-        "ANYgeometry=C:/Github/ANYgeometry", "ANYmesh=C:/Github/ANYmesh"]
+        "ANYgeometry=C:/Github/ANYgeometry", "ANYmesh=C:/Github/ANYmesher"]
     extra = parser.parse_args(
         ["install-extra", "--target-dir", "t", "--wheel", "a.whl",
          "--wheel", "b.whl"])
