@@ -238,6 +238,11 @@ def solve(spec, *, coefficient_path=None):
     from anyhydro.reciprocity import dataset_reciprocity
     return dict(inputs=spec, periods=PERIODS, dofs=DOFS, response=responses,
                 spatial_mass_si=m.tolist(),
+                coefficients=dict(added_mass=ds.added_mass.values.tolist(),
+                                  radiation_damping=ds.radiation_damping.values.tolist(),
+                                  stiffness=k.tolist(),
+                                  excitation=np.stack((ds.excitation_force.values[:,0].real,
+                                                       ds.excitation_force.values[:,0].imag), axis=-1).tolist()),
                 reciprocity=dataset_reciprocity(ds), panels=count, mesh_profile=mesh,
                 wet_panels=len(body.mesh.faces), lid_panels=len(body.lid_mesh.faces),
                 mesh=body.mesh.mesh_hash, dataset=hydro.dataset_content_hash(ds),

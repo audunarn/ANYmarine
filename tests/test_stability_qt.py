@@ -90,6 +90,8 @@ def test_mainwindow_menu_lifecycle_and_missing_owner(monkeypatch,tmp_path):
         monkeypatch.setenv('ANYMARINE_REFERENCE_BARGE_DIR',str(tmp_path))
         other=MainWindow(viewer_backend="software");other._set_mode('stability')
         assert other._stability_host.study is None
+        assert other._stability_host.reference is None
+        other._stability_host.retry()
         assert 'PROVIDER_UNAVAILABLE' in other._stability_host.diagnostic.text()
         assert other._mode=='stability'
         other._set_mode('model');assert other._central_stack.currentWidget() is other._viewport

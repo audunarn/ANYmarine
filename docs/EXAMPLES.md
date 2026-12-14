@@ -1,19 +1,22 @@
 # Marine study examples
 
-File > Examples contains five primary studies. Historical demonstrations and the
+File > Examples contains six primary studies. Historical demonstrations and the
 local L01 comparison remain under Advanced examples. Loading creates unsaved
 inputs and never executes a solver. Jobs > Study run modes reports input readiness
 and opens existing public job routes; provider admission still applies.
 
-1. **L01 single vessel:** local validated comparison geometry, actual mass, and
+1. **Training BULKER** opens the editable iron ore and grain conditions.
+   Use the [vessel workflow](STABILITY.md#save-and-reopen-a-vessel) to save
+   both conditions and their calculated stability and hydro results.
+2. **L01 single vessel:** local validated comparison geometry, actual mass, and
    reference RAOs/incident-wave animation. When available, full CG inertia is read
    from the local OrcaWave SI extraction, using parallel-axis translation of its
    full body-origin spatial mass matrix. Native dry motion uses the declared mass,
    starts at rest and omits body gravity and fluid loads; it is not seakeeping.
-2. **L01 x2:** distinct body identities, placed side by side with 20 m transverse
+3. **L01 x2:** distinct body identities, placed side by side with 20 m transverse
    clearance. Each retains the original full mass. New interacting hydrodynamics
    are required: copying single-vessel RAOs into a multibody solve is invalid.
-3. **L01 spread mooring:** four educational polyester lines, **1000 m rest length
+4. **L01 spread mooring:** four educational polyester lines, **1000 m rest length
    each**, two 500 m elements per line, anchors at **z=-200 m**, fairleads z=-5 m,
    950 m horizontal reach. EA=100 MN, dry mass=8 kg/m, diameter=0.10 m and axial
    damping=10 kN s per segment are declared assumptions, not calibrated rope data.
@@ -21,7 +24,7 @@ and opens existing public job routes; provider admission still applies.
    slack and has no prescribed pretension. This coarse model does not establish
    catenary equilibrium, seabed contact, station keeping or qualified performance.
    A vessel buoyancy/restoring model is required for physical coupled equilibrium.
-4. **Cylinder and bottom heave plate:** Jobs > Study run modes > Coupled hull +
+5. **Cylinder and bottom heave plate:** Jobs > Study run modes > Coupled hull +
    dipole plate coefficients runs the coupled, finite-frequency ANYhydro development
    backend in a separate process, with Cancel and a 120 s deadline. Its default
    mesh has 12 sectors, 3 vertical levels and 3 disk rings. The retained NetCDF
@@ -34,7 +37,7 @@ and opens existing public job routes; provider admission still applies.
    are a development approximation to its finite-depth flume. Reciprocity and
    dissipation errors are retained in the artifact; scientific acceptance remains
    open. The existing general Capytaine backend still refuses unsupported sheets.
-5. **Simple L01 tanks/stability:** opens a runnable analytical L01-based box with assumed full fixed-mass
+6. **Simple L01 tanks/stability:** opens a runnable analytical L01-based box with assumed full fixed-mass
    tanks. Actual source hull stability needs independently prepared owner geometry;
    the box approximation and physical limitations are explicit.
 

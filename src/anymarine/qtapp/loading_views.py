@@ -1,13 +1,13 @@
 """Linked example modes. Never replace the user's mechanical project or saved results."""
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtCore import QElapsedTimer, QSignalBlocker, QTimer, Qt
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+                               QSlider, QStackedWidget, QVBoxLayout, QWidget)
 from any3dview import MeshArrays, create_viewer
 from any3dview.qt import QtViewerHostAdapter
 
-from ..bulker_rao import PERIODS
-from ..bulker_scene import loading_parts, water_grid
+from ..bulker_rao import DOFS, PERIODS, body_frame
+from ..bulker_scene import loading_parts, motion_frame, water_grid
 from .rao_panel import RaoGrid
 from .mesh_outline import coplanar_outline_groups
 
@@ -20,7 +20,9 @@ class LoadingViews(QWidget):
         self.mode = None
         self.surface = None
         self.timer = QTimer(self)
-        self.timer.setInterval(100)
+        self.motion = None
+        self.clock = QElapsedTimer()
+        self.timer.setInterval(33)
         self.timer.timeout.connect(self.advance)
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
@@ -50,6 +52,12 @@ class LoadingViews(QWidget):
         self.play = QPushButton("Play waves")
         self.play.setCheckable(True)
         self.play.toggled.connect(self._play)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 1000)
+        self.slider.setToolTip("Scrub one wave cycle")
+        self.slider.valueChanged.connect(self._scrub)
+        self.animate = QPushButton("Animate response")
+        self.animate.clicked.connect(lambda: self._animate(window))
         self.fit = QPushButton("Fit view")
         self.fit.clicked.connect(self.fit_view)
         self.calculate = QPushButton("Calculate stability")
@@ -57,8 +65,9 @@ class LoadingViews(QWidget):
         self.quantity = QComboBox()
         self.quantity.addItems(["Amplitude", "Phase"])
         self.quantity.currentIndexChanged.connect(self._curves)
-        for widget in (self.heading, self.period, self.play, self.fit, self.calculate, self.quantity):
+        for widget in (self.heading, self.period, self.animate, self.play, self.fit, self.calculate, self.quantity):
             controls.addWidget(widget)
+        controls.addWidget(self.slider, 1)
         controls.addStretch()
         layout.addLayout(controls)
         self.stack = QStackedWidget()
@@ -68,23 +77,55 @@ class LoadingViews(QWidget):
         self.stack.addWidget(self.viewer)
         self.stack.addWidget(self.grid)
         layout.addWidget(self.stack, 1)
+        self.offsets = QLabel()
+        self.offsets.setWordWrap(True)
+        layout.addWidget(self.offsets)
         self.note = QLabel()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         pane.changed.connect(self.refresh)
 
+    def _animate(self, window):
+        window._set_mode("waves")
+        self.play.setChecked(True)
+
     def _play(self, on):
-        self.play.setText("Pause waves" if on else "Play waves")
+        target = "motion" if self.motion is not None else "waves"
+        self.play.setText(("Pause " if on else "Play ")+target)
         if on and self.surface is not None:
+            self.clock.start()
             self.timer.start()
         else:
             self.timer.stop()
 
+    def _scrub(self, value):
+        self.play.setChecked(False)
+        if self.mode == "waves" and self.surface is not None:
+            self._frame(value/self.slider.maximum())
+
     def advance(self):
-        self.time += self.timer.interval()/1000
-        self.points[:,2] = np.cos(self.phase-2*np.pi*self.time/self.period.currentData())
+        if self.mode != "waves" or self.surface is None:
+            return
+        elapsed = self.clock.restart()/1000 if self.timer.isActive() else self.timer.interval()/1000
+        self._frame((self.fraction + elapsed/self.period.currentData()) % 1.)
+
+    def _frame(self, fraction):
+        self.fraction = fraction
+        angle = 2*np.pi*fraction
+        with QSignalBlocker(self.slider):
+            self.slider.setValue(round(fraction*self.slider.maximum()))
+        self.points[:,2] = np.cos(self.phase-angle)
         self.surface.update_positions(self.points)
         self.surface.update_node_scalars(self.points[:,2].copy())
+        if self.motion is not None:
+            transform, values = motion_frame(self.motion, self.centre, angle)
+            # All part vertices already include the loaded heel, trim and draught.
+            for part in self.parts.values():
+                part.set_transform(transform)
+            self.offsets.setText("   ·   ".join(
+                f"{name.title()} {v:+.3f} m" if i < 3 else f"{name.title()} {np.degrees(v):+.3f}°"
+                for i, (name, v) in enumerate(zip(DOFS, values))))
+        self.viewer.redraw()
 
     def select(self, mode):
         self.play.setChecked(False)
@@ -130,7 +171,11 @@ class LoadingViews(QWidget):
             self.heading.setCurrentIndex(self.hydro.heading.currentIndex())
         self.heading.setEnabled(self.hydro.process is None)
         self.quantity.setVisible(rao)
-        self.period.setVisible(waves)
+        solved = result is not None and self.hydro.response is not None
+        self.period.setVisible(waves or (rao and solved))
+        self.animate.setVisible(rao and solved)
+        self.slider.setVisible(waves and result is not None)
+        self.offsets.setVisible(waves and solved)
         self.play.setVisible(waves)
         self.play.setEnabled(result is not None)
         self.fit.setVisible(not rao)
@@ -172,14 +217,22 @@ class LoadingViews(QWidget):
             xs = [x for x, _ in study.arrangement.plan]
             self.points, faces, self.phase = water_grid(max(xs)-min(xs), self.period.currentData(),
                                                         self.heading.currentData())
-            self.time = 0.
+            self.motion = None
             if waves:
-                self.points[:,2] = np.cos(self.phase)
-                self.note.setText("Incident wave only   ·   1 m amplitude   ·   Deep water   ·   "
-                                  "Static equilibrium pose   ·   Changing heading clears the RAOs")
+                if self.hydro.response is not None:
+                    self.motion = self.hydro.response[PERIODS.index(self.period.currentData())]
+                    self.centre = body_frame(study, result, (max(xs)+min(xs))/2)[2]
+                    self.note.setText("Unit incident wave (1 m)   ·   Rigid motion about virtual G   ·   "
+                                      "True scale   ·   "+self.hydro.status.text())
+                else:
+                    self.note.setText("Incident wave only   ·   1 m amplitude   ·   "
+                                      "Run Hydro & RAO for this heading to animate the vessel.")
+                self._play(False)
             self.surface = self.viewer.add_mesh_arrays(
                 MeshArrays(positions=self.points, triangles=faces, node_scalars=self.points[:,2].copy()),
                 scalar_range=(-1.,1.), color="#4ca8cb", opacity=.36 if waves else .18,
                 tags="surface", two_sided_shell=True, pickable=False, lit=False,
                 _outline_groups=np.zeros(len(faces), dtype=np.uint32))
+            if waves:
+                self._frame(0.)
         self.fit_view()

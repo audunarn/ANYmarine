@@ -48,7 +48,7 @@ def test_menu_loads_ready_replay_and_preserves_discard_choice(app, monkeypatch):
     window = MainWindow()
     try:
         action = next(a for a in window.findChildren(QAction)
-                      if 'example' in a.text())
+                      if 'two-body replay' in a.text())
         action.trigger()
         assert window._project_root is None
         result = window._current_result
@@ -77,7 +77,7 @@ def test_menu_loads_ready_replay_and_preserves_discard_choice(app, monkeypatch):
 
 
 @pytest.mark.parametrize('explicit', [False, True])
-def test_application_startup_selects_example_only_without_project(app, monkeypatch, tmp_path, explicit):
+def test_application_startup_is_blank_unless_project_requested(app, monkeypatch, tmp_path, explicit):
     shown = []
     original = MainWindow.show
     def show(window):
@@ -97,7 +97,9 @@ def test_application_startup_selects_example_only_without_project(app, monkeypat
             assert window._project_root == tmp_path
             assert window._current_result is None
         else:
-            assert window._current_result.kind == RESULT_KIND_SYNTHETIC
+            assert window._project is window._current_result is window._stability_host is None
+            assert window._welcome.isVisible() and not window._handles
+            assert window._welcome.example_button.menu() is window._examples_menu
             assert window._project_root is None
     finally:
         for window in shown:

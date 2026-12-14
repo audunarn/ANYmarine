@@ -82,3 +82,17 @@ def test_stale_or_bad_output_refused(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         read_response(path,spec)
+
+
+@pytest.mark.parametrize("axis", range(3))
+def test_motion_about_offset_solver_centre(axis):
+    from anymarine.bulker_scene import motion_frame
+    centre = np.array([2., -3., -5.])
+    q = np.array([1j, -2j, 3j, 0j, 0j, 0j])
+    q[axis+3] = .1j
+    matrix, offsets = motion_frame(q, centre, np.pi/2)
+    np.testing.assert_allclose(offsets, q.imag)
+    point = centre + np.eye(3)[(axis+1)%3]
+    target = centre + q.imag[:3] + np.cos(.1)*np.eye(3)[(axis+1)%3] + np.sin(.1)*np.eye(3)[(axis+2)%3]
+    np.testing.assert_allclose(matrix[:3,:3]@point+matrix[:3,3], target)
+    np.testing.assert_allclose(matrix[:3,:3].T@matrix[:3,:3], np.eye(3), atol=1e-12)

@@ -215,24 +215,25 @@ class _WelcomeCard(QFrame):
         layout.setSpacing(8)
         title = QLabel("Welcome to ANYmarine")
         title.setObjectName("PanelTitle")
-        text = QLabel("Open a saved project, or try a bundled example to see the 3D view, the replay and the results.")
+        text = QLabel("Open a vessel or project, or choose an example to get started.")
         text.setProperty("role", "hint")
         text.setWordWrap(True)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.open_button = QPushButton("Open project")
-        self.example_button = QPushButton("Try an example")
+        self.vessel_button = QPushButton("Open vessel")
+        self.example_button = QPushButton("Examples")
         self.example_button.setProperty("primary", True)
         self.help_button = QPushButton("Help")
         self.open_button.setToolTip("Open a saved ANYmarine project (project.json)")
-        self.example_button.setToolTip("Load the bundled two-body replay; more examples are under File > Examples")
+        self.example_button.setToolTip("Choose a study or replay from File > Examples")
         self.help_button.setToolTip("Short steps for loading models")
-        for button in (self.example_button, self.open_button, self.help_button):
+        for button in (self.example_button, self.vessel_button, self.open_button, self.help_button):
             row.addWidget(button)
         layout.addWidget(title)
         layout.addWidget(text)
         layout.addLayout(row)
-        self.setFixedWidth(400)
+        self.setFixedWidth(452)
         self.adjustSize()
 
 
@@ -414,7 +415,8 @@ class MainWindow(QMainWindow):
         """Start card over the empty viewport and a placeholder in the empty project tree."""
         self._welcome = _WelcomeCard(self._viewport)
         self._welcome.open_button.clicked.connect(lambda: self._open_project())
-        self._welcome.example_button.clicked.connect(lambda: self.load_example())
+        self._welcome.example_button.setMenu(self._examples_menu)
+        self._welcome.vessel_button.clicked.connect(lambda: self._vessel_action("open"))
         self._welcome.help_button.clicked.connect(lambda: self._show_loading_help())
         self._tree_placeholder = QLabel('No project open\nUse File > Open project or File > Examples.',
                                         self._tree.viewport())
@@ -794,6 +796,7 @@ class MainWindow(QMainWindow):
         if previous in self._context_pages and self._context_dock.isVisible():
             widths[previous] = self._context_dock.width()
         self._mode = mode
+        self._vessel_shortcuts(linked)
         if hasattr(self, '_toolbar_run'):
             label = 'Run RAO' if mode == 'rao' else 'Run linear development job'
             self._toolbar_run.setText(label)
@@ -810,14 +813,14 @@ class MainWindow(QMainWindow):
         if mode == 'stability':
             if self._stability_host is None:
                 from .reference_barge import Recipe3StabilityHost
-                self._stability_host = Recipe3StabilityHost(self._service,self,recorder=self._record_stability_action)
-                self._stability_host.open_bulker()
+                self._stability_host = Recipe3StabilityHost(self._service,self,recorder=self._record_stability_action,
+                                                            open_vessel=lambda: self._vessel_action("open"))
                 self._stability_host.tabs.currentChanged.connect(self._loading_tab_changed)
-                if self._stability_host.bulker is not None:
-                    self._stability_host.bulker.changed.connect(self._activate_loading)
+                self._stability_host.bulker_ready.connect(self._connect_loading)
                 self._central_stack.addWidget(self._stability_host)
             if self._stability_host.bulker is not None and self._stability_host.bulker.result is not None:
                 self._loading_tab_changed()
+            self._vessel_shortcuts(self._vessel_visible())
             self._central_stack.setCurrentWidget(self._stability_host)
             self._context_dock.hide()
             return
@@ -955,7 +958,7 @@ class MainWindow(QMainWindow):
         examples_menu = QMenu("&Examples", self)
         self._examples_menu = examples_menu
         from ..study_examples import PRIMARY_EXAMPLES
-        callbacks = (lambda: self.load_l01_study_example(),
+        callbacks = (self.open_training_bulker, lambda: self.load_l01_study_example(),
                      lambda: self.load_l01_study_example(count=2),
                      lambda: self.load_l01_study_example(moored=True),
                      self.load_cylinder_study_example, self.load_simple_l01_stability_example)
@@ -966,9 +969,6 @@ class MainWindow(QMainWindow):
         examples_menu.addSeparator()
         advanced_menu = examples_menu.addMenu('Advanced examples')
         self._advanced_examples_menu = advanced_menu
-        bulker_action = QAction("Load Training BULKER…", self)
-        bulker_action.triggered.connect(self.open_training_bulker)
-        advanced_menu.addAction(bulker_action)
         stability_action = QAction("ANYstability analytical box…", self)
         stability_action.triggered.connect(self.open_stability_example)
         advanced_menu.addAction(stability_action)
@@ -1022,6 +1022,10 @@ class MainWindow(QMainWindow):
         l01_action.triggered.connect(self.load_l01_reference_example)
         advanced_menu.addAction(l01_action)
         file_menu.addAction(save_action)
+        vessel_menu = file_menu.addMenu("Vessel")
+        self._vessel_open = vessel_menu.addAction("Open vessel…", lambda: self._vessel_action("open"))
+        self._vessel_save = vessel_menu.addAction("Save vessel", lambda: self._vessel_action("save"))
+        self._vessel_as = vessel_menu.addAction("Save vessel as…", lambda: self._vessel_action("as"))
         file_menu.addSeparator()
         file_menu.addMenu(examples_menu)
         file_menu.addSeparator()
@@ -1033,7 +1037,6 @@ class MainWindow(QMainWindow):
         jobs_menu = self._menu_bar.addMenu("&Jobs")
         study_runs = QAction('Study run modes…', self)
         study_runs.triggered.connect(self.open_study_run_modes)
-        jobs_menu.addAction(study_runs)
         run_action = QAction("&Run synthetic job", self)
         run_action.triggered.connect(self._run_job)
         run_linear_action = QAction(
@@ -1068,6 +1071,7 @@ class MainWindow(QMainWindow):
         jobs_menu.setToolTipsVisible(True)
         # Grouped: runs (linear development job first), inputs and setup, then cancel.
         jobs_menu.addAction(run_linear_action)
+        jobs_menu.addAction(study_runs)
         jobs_menu.addAction(run_action)
         jobs_menu.addAction(run_native_action)
         jobs_menu.addAction(run_hams_action)
@@ -1173,6 +1177,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction(development_status_action)
         # Keep Python wrappers alive alongside their Qt menu-bar ownership.
         self._menus = (file_menu, jobs_menu, assessment_menu, view_menu, help_menu)
+        self._vessel_shortcuts(False)
         # QAction.menu() ties wrapper lifetime to its action in this runtime.
         self._menu_actions = tuple(menu.menuAction() for menu in self._menus)
 
@@ -1268,11 +1273,15 @@ class MainWindow(QMainWindow):
         if not self._stability_recording.record(action,source,outcome,error):
             self.statusBar().showMessage(self._stability_recording.warning)
 
+    def _connect_loading(self):
+        self._stability_host.bulker.changed.connect(self._activate_loading)
+
     def _activate_loading(self):
         if self._mode == 'stability':
             self._loading_tab_changed()
 
     def _loading_tab_changed(self):
+        self._vessel_shortcuts(self._vessel_visible())
         host = self._stability_host
         self._loading_active = (host.bulker is not None and host.tabs.currentWidget() is host.bulker
                                 and host.bulker.geometry is not None)
@@ -3215,6 +3224,47 @@ class MainWindow(QMainWindow):
         self._set_project(project)
         self.setWindowTitle("ANYmarine — unsaved project")
 
+    def _vessel_shortcuts(self, active):
+        if not hasattr(self, "_vessel_open"):
+            return
+        self._vessel_save.setEnabled(active)
+        self._vessel_as.setEnabled(active)
+        for name, action, keys in (("open", self._vessel_open, "Ctrl+O"),
+                                   ("save", self._vessel_save, "Ctrl+S")):
+            self._actions[name].setShortcut("" if active else keys)
+            action.setShortcut(keys if active else "")
+
+    def _vessel_visible(self):
+        host = self._stability_host
+        return ((self._mode == 'stability' and host is not None and host.bulker is not None
+                 and host.tabs.currentWidget() is host.bulker)
+                or (self._loading_views is not None and self._loading_views.mode is not None))
+
+    def _vessel_action(self, operation):
+        if operation == "open":
+            from .bulker import FILTER, FILE_ERRORS, read_vessel
+            name, _ = QFileDialog.getOpenFileName(self, "Open vessel and results", "", FILTER)
+            if not name:
+                return
+            try:
+                document = read_vessel(name, self._service)
+            except FILE_ERRORS as error:
+                self._notify_warning("Vessel not opened", str(error))
+                return
+        if not self._vessel_visible():
+            self.open_training_bulker()
+        pane = self._stability_host.bulker
+        if pane is None:
+            self._notify_warning("Vessel unavailable", "Install the matching ANYstability wheel.")
+        elif operation == 'open':
+            try:
+                if pane.adopt_document(name, document):
+                    self.open_training_bulker()
+            except FILE_ERRORS as error:
+                self._notify_warning("Vessel not opened", str(error))
+        else:
+            pane.save_vessel(operation == 'as')
+
     def _open_project(self) -> None:
         if not self._confirm_discard():
             return
@@ -3256,7 +3306,7 @@ class MainWindow(QMainWindow):
 
     def _show_loading_help(self) -> None:
         self._notify_info('Loading models',
-            '1. Pick a bundled example under File > Examples (or "Try an example" on the start screen).\n'
+            '1. Pick a bundled example under File > Examples (or "Examples" on the start screen).\n'
             '2. Or choose File > Open project... and select project.json of a saved ANYmarine project.\n'
             '3. Press Play to replay results; Ctrl+F fits the model to the view.\n\n'
             'Black canvas? Choose View > Renderer > Software (compatible).\n'
@@ -3395,8 +3445,6 @@ def run_app(project_root: str | None = None, *, viewer_backend: str | None = Non
     window = MainWindow(viewer_backend=viewer_backend)
     if project_root:
         window.load_project(project_root)
-    else:
-        window.load_example()
     window.show()
     return app.exec()
 

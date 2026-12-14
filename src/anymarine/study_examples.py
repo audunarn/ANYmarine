@@ -10,6 +10,7 @@ from .mooring_inputs import NativeMooringInputs
 from .reference_comparison import load
 
 PRIMARY_EXAMPLES = (
+    ('bulker', 'Training BULKER — loading, stability and hydro'),
     ('l01', 'L01 — single vessel'),
     ('l01_pair', 'L01 × 2 — multibody'),
     ('l01_mooring', 'L01 — polyester spread mooring, 200 m depth'),

@@ -12,25 +12,20 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout,
 
 from ..bulker_rao import DOFS, PERIODS, automatic_inertia, loading_mass, panel_count
 from ..rao_view import Series
+from ..vessel_file import Condition, response_data, run_inputs
 from .rao_panel import RaoGrid
 
 _GRID = (("surge","roll"), ("sway","pitch"), ("heave","yaw"))
 
 
-def read_response(path, spec):
+def _read_data(path):
     if path.stat().st_size > 100_000:
         raise ValueError("Oversized response")
-    data = json.loads(path.read_text(encoding="utf8"))
-    profile = spec.get("mesh", "original")
-    if (not isinstance(data, dict) or data.get("inputs") != spec or
-            data.get("periods") != list(PERIODS) or data.get("dofs") != list(DOFS)
-            or data.get("mesh_profile", "original") != profile
-            or data.get("panels") != panel_count(profile)):
-        raise ValueError("Stale or incompatible BULKER result")
-    q = np.asarray(data["response"], dtype=float)
-    if q.shape != (len(PERIODS), 6, 2) or not np.all(np.isfinite(q)):
-        raise ValueError("Invalid complex RAO data")
-    return q[:,:,0] + 1j*q[:,:,1], data["reciprocity"]
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def read_response(path, spec):
+    return response_data(_read_data(path), spec)
 
 
 class HydroDialog(QDialog):
@@ -98,6 +93,10 @@ class HydroDialog(QDialog):
         for control in (self.run, self.stop, self.mode):
             bar.addWidget(control)
         layout.addLayout(bar)
+        self.runs, self.selected = (), -1
+        self.history = QComboBox()
+        self.history.currentIndexChanged.connect(self._select_run)
+        layout.addWidget(self.history)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -113,6 +112,63 @@ class HydroDialog(QDialog):
         self.timer.timeout.connect(lambda: self.cancel("Time limit reached"))
         self.inertia_mode.currentIndexChanged.connect(self._mode_changed)
         self.loading_changed()
+
+    def controls(self):
+        auto = self.inertia_mode.currentIndex() == 0
+        return dict(auto=auto, mesh=self.mesh.currentData(), heading=self.heading.currentData(),
+                    phase=bool(self.mode.currentIndex()),
+                    radii=list(self.manual) if auto else [v.value() for v in self.radii])
+
+    def snapshot(self):
+        return Condition(self.pane.study, self.pane.result, self.controls(), self.runs, self.selected)
+
+    def _history(self):
+        with QSignalBlocker(self.history):
+            self.history.clear()
+            self.history.addItem("Select a retained run…")
+            for i, data in enumerate(self.runs, 1):
+                spec = data["inputs"]
+                inertia = "Auto" if "inertia" in spec else "Manual"
+                self.history.addItem(f"{i}   ·   {spec['heading']}°   ·   {spec['mesh']}   ·   "
+                                     f"{data['panels']:,} panels   ·   {inertia}")
+            self.history.setCurrentIndex(self.selected+1)
+        self.history.setEnabled(bool(self.runs) and self.process is None)
+
+    def _select_run(self, index):
+        if not index:
+            self.invalidate()
+            return
+        data = self.runs[index-1]
+        spec = data["inputs"]
+        controls = dict(self.controls(), mesh=spec["mesh"], heading=spec["heading"],
+                        auto="inertia" in spec, radii=spec.get("radii", [0., 0., 0.]))
+        self.restore(Condition(self.pane.study, self.pane.result, controls, self.runs, index-1))
+
+    def restore(self, state):
+        c = state.controls
+        with QSignalBlocker(self), QSignalBlocker(self.inertia_mode), QSignalBlocker(self.mode), \
+                QSignalBlocker(self.mesh), QSignalBlocker(self.heading):
+            self.heading.setCurrentIndex(self.heading.findData(c["heading"]))
+            self.mesh.setCurrentIndex(self.mesh.findData(c["mesh"]))
+            self.inertia_mode.setCurrentIndex(0 if c["auto"] else 1)
+            self.mode.setCurrentIndex(int(c["phase"]))
+            self.manual = tuple(c["radii"])
+            self.evidence.clear()
+            self._update_radii()
+            self.runs, self.selected = state.runs, state.selected
+            self._history()
+            if self.selected >= 0:
+                self.spec = run_inputs(state.study, c)
+                self._show_result(self.runs[self.selected])
+        self.changed.emit()
+
+    def _show_result(self, data):
+        response, diag = response_data(data, self.spec)
+        label = "Resolution warning" if diag["exceeds"] else "Development result"
+        self.status.setText(f"{label} · Maximum reciprocity defect: added mass {diag['added_mass']['max']:.2%}, "
+                            f"radiation damping {diag['radiation_damping']['max']:.2%}.")
+        self.response = response
+        self.plot()
 
     def _mode_changed(self):
         if self.inertia_mode.currentIndex() == 0:
@@ -150,11 +206,15 @@ class HydroDialog(QDialog):
         if self.process is not None:
             self.cancel("Loading changed")
         self.response = None
+        self.selected = -1
+        self._history()
         self.status.setText("Ready for a new calculation.")
         self.plot()
         self.changed.emit()
 
     def loading_changed(self):
+        self.runs = ()
+        self.evidence.clear()
         self.manual = (0., 0., 0.)
         self._update_radii()
 
@@ -182,16 +242,8 @@ class HydroDialog(QDialog):
             self.changed.emit()
             return
         study = self.pane.study
-        self.spec = dict(case=study.case, holds=[h.kg for h in study.holds],
-                         ballast=list(study.fractions),
-                         heading=self.heading.currentData(), mesh=self.mesh.currentData())
-        if getattr(study, "custom", False):
-            self.spec["layout"] = json.loads(json.dumps(study.layout))
-        if self.inertia_mode.currentIndex() == 0:
-            self.spec["inertia"] = self.estimate
-        else:
-            self.spec["radii"] = [r.value() for r in self.radii]
         try:
+            self.spec = run_inputs(study, self.controls())
             loading_mass(study, self.spec, np.eye(3), np.zeros(3))
             self.directory = Path(tempfile.mkdtemp(prefix="anymarine-bulker-"))
             (self.directory/"inputs.json").write_text(json.dumps(self.spec), encoding="utf8")
@@ -221,6 +273,7 @@ class HydroDialog(QDialog):
         for control in (*self.radii, self.run, self.heading, self.mesh, self.inertia_mode):
             control.setEnabled(not value)
         self.stop.setEnabled(value)
+        self.history.setEnabled(not value and bool(self.runs))
 
     def cancel(self, reason="Cancelled"):
         if self.process is not None:
@@ -237,6 +290,7 @@ class HydroDialog(QDialog):
         self._busy(False)
         self.process.deleteLater()
         self.process = None
+        self._history()
         try:
             if self.cancelled:
                 self.status.setText(self.cancelled)
@@ -245,12 +299,11 @@ class HydroDialog(QDialog):
                 log = (self.directory/"stderr.log").read_text(encoding="utf8", errors="replace")
                 self.status.setText("Run failed. " + (log.strip().splitlines() or ["See logs"])[-1][:300])
                 return
-            response, diag = read_response(self.directory/"response.json", self.spec)
-            label = "Resolution warning" if diag["exceeds"] else "Development result"
-            self.status.setText(f"{label} · Maximum reciprocity defect: added mass {diag['added_mass']['max']:.2%}, "
-                                f"radiation damping {diag['radiation_damping']['max']:.2%}.")
-            self.response = response
-            self.plot()
+            data = _read_data(self.directory/"response.json")
+            self._show_result(data)
+            self.runs += (data,)
+            self.selected = len(self.runs)-1
+            self._history()
         except (OSError, TypeError, ValueError, KeyError, OverflowError) as exc:
             self.status.setText(f"Result refused. {exc}")
         finally:

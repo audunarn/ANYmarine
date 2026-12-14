@@ -1,7 +1,7 @@
 """Saved recipe3 model, tank calibration and illustrative loading interface."""
 import json,math
 from pathlib import Path
-from PySide6.QtCore import Qt,QTimer,QByteArray
+from PySide6.QtCore import Qt,QTimer,QByteArray,Signal
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QPushButton,QTableWidget,QTableWidgetItem,QTabWidget,QPlainTextEdit,QTextBrowser,QCheckBox,QFileDialog,QMessageBox,QScrollArea,QFrame,QSizePolicy,QHeaderView)
 from .stability_widgets import LoadingSelector,ModelPreview
 from ..services import ServiceError
@@ -248,7 +248,8 @@ class ReferenceBargePane(QWidget):
   self.cancel_button.setEnabled(False)
   return True
 class Recipe3StabilityHost(QWidget):
- def __init__(self,service,parent=None,*,recorder=None):
+ bulker_ready=Signal()
+ def __init__(self,service,parent=None,*,recorder=None,open_vessel=None):
   super().__init__(parent);self.service=service;self.recorder=recorder;self.reference=None;self._legacy=None;self.engineering_only=None
   layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
   self.bulker=None
@@ -263,11 +264,30 @@ class Recipe3StabilityHost(QWidget):
   self.tabs=QTabWidget();self.tabs.tabBar().hide();layout.addWidget(self.tabs)
   self.reference_page=QWidget();self.reference_layout=QVBoxLayout(self.reference_page);self.reference_layout.setContentsMargins(0,0,0,0);self.tabs.addTab(self.reference_page,'Stability')
   self.legacy_page=QWidget();self.legacy_layout=QVBoxLayout(self.legacy_page);self.tabs.addTab(self.legacy_page,'Analytical example')
-  self.tabs.currentChanged.connect(self._tab);self.retry()
+  self.tabs.currentChanged.connect(self._tab)
+  if open_vessel is None:
+   self.retry()
+  else:
+   self.start_page=QWidget()
+   start=QVBoxLayout(self.start_page)
+   start.addStretch()
+   title=QLabel('Open a vessel or choose a stability study')
+   title.setStyleSheet('font-size:21px;font-weight:600;color:#19344c')
+   title.setWordWrap(True)
+   title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+   start.addWidget(title)
+   for text,callback in (('Open vessel…',open_vessel),('Saved studies && engineering',self.retry)):
+    button=QPushButton(text)
+    button.setMinimumWidth(235)
+    button.clicked.connect(callback)
+    start.addWidget(button,alignment=Qt.AlignmentFlag.AlignCenter)
+   start.addStretch()
+   self.reference_layout.addWidget(self.start_page)
  @property
  def study(self):return None if self._legacy is None else self._legacy.study
  def retry(self):
   if self.reference is not None:return
+  if hasattr(self,"start_page"):self.start_page.hide()
   try:candidate=ReferenceBargePane(self.service,self,recorder=self.recorder)
   except (ServiceError,AttributeError) as error:
    if not hasattr(self,'unavailable'):
@@ -283,6 +303,7 @@ class Recipe3StabilityHost(QWidget):
     self.engineering_only=EngineeringStabilityPane(parent=self,recorder=self.recorder)
     self.engineering_scroll=QScrollArea();self.engineering_scroll.setWidgetResizable(True);self.engineering_scroll.setWidget(self.engineering_only)
     self.reference_layout.addWidget(self.engineering_scroll)
+   self.unavailable.show();self.engineering_scroll.show()
    self.diagnostic.setText(str(error));return
   self._show_reference(candidate)
  def _show_reference(self,candidate):
@@ -299,10 +320,12 @@ class Recipe3StabilityHost(QWidget):
    code+='assert barge_study.identity == '+repr(study.identity)+'\n'
   except (ServiceError,OSError,ValueError,AttributeError) as error:
    if self.recorder:self.recorder('Open recipe3 study',code,'refused',str(error))
+   self.unavailable.show();self.engineering_scroll.show()
    self.diagnostic.setText(str(error));return
   self._show_reference(candidate)
   if self.recorder:self.recorder('Open recipe3 study',code,'success','')
  def _tab(self,index):
+  if index==0 and hasattr(self,"start_page") and not self.start_page.isHidden():self.retry()
   self.back_button.setVisible(index!=0);self.legacy_button.setVisible(index!=1)
   self.bulker_button.setVisible(index!=2)
   if index==1 and self._legacy is None:
@@ -322,11 +345,13 @@ class Recipe3StabilityHost(QWidget):
    self.bulker_button.setText('Training BULKER')
    self.bulker_button.setToolTip('')
    self.tabs.addTab(self.bulker,'Training BULKER')
+   self.bulker_ready.emit()
   self.tabs.setCurrentWidget(self.bulker)
  def open_legacy_box(self):self.tabs.setCurrentIndex(1);self._tab(1)
  def shutdown(self):
   if self.bulker and self.bulker.hydro and self.bulker.hydro.process is not None:
    self.bulker.hydro.cancel()
    return False
+  if self.bulker is not None and not self.bulker.confirm_replace():return False
   if self.engineering_only is not None and not self.engineering_only.shutdown():return False
   return True if self.reference is None else self.reference.shutdown()

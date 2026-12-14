@@ -10,7 +10,7 @@ python -m anymarine.gui
 python -m anymarine.gui --project C:/path/to/saved-project
 ```
 
-Startup loads the bundled two-body example and stored synthetic replay.
+Startup is empty. Choose **Examples** or **Open vessel** on the welcome screen.
 Use **File > Open project...** to open an ANYmarine `project.json`, or the
 example entries in **File** to explore the available development models.
 CAD and mesh import remain pending. See [user workflow](USER_WORKFLOW.md).

@@ -146,7 +146,7 @@ python tools/verify_qt_desktop.py --source-root C:/Github/ANYmarine \
 
 Use `--backend default` for the normal automatic startup, or `--backend gpu`
 / `--backend software` for an explicit renderer. The tool opens its own
-window, loads the two-body example exactly like a normal launch, captures
+window, explicitly loads the two-body example, captures
 what you would see (full window and viewer), proves each body is a real
 rendered mesh by hiding it through the public viewer API, exercises the
 plate surface selection, the native authoring form and the stored replay,

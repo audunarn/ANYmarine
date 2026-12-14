@@ -66,3 +66,12 @@ def water_grid(length, period, heading):
     k = (2*np.pi/period)**2/GRAVITY
     phase = k*(v[:,0]*np.cos(beta)+v[:,1]*np.sin(beta))
     return v, faces.astype(np.uint32), phase
+
+
+def motion_frame(response, centre, phase):
+    """Unit wave, global DOFs about virtual G. Return the world transform and the six offsets."""
+    from .reference_comparison import pose, rigid_motion
+    translation, rotation = pose(response, amplitude=1., omega=1., time=phase)
+    transform = rigid_motion(translation, rotation)
+    transform[:3, 3] += centre - transform[:3, :3] @ centre
+    return transform, np.array(translation + rotation)

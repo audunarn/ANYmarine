@@ -3,9 +3,30 @@
 ## Training BULKER
 
 Install a matching ANYstability wheel containing `anystability.reference.bulker`.
-**Ctrl+7** opens the five-hold example. Use **Saved studies & engineering** for
-the older workspace or **Live analytical box** to switch models. The examples
-retain separate in-memory states. The box save format does not store BULKER edits.
+The app starts empty. Choose **Examples → Training BULKER** from the welcome
+screen or **File → Examples**. **Ctrl+7** returns to Stability without loading
+an example automatically.
+
+### Save and reopen a vessel
+
+Use **Vessel → Save vessel** or **Ctrl+S** in the editor or linked views.
+Use **Save vessel as** for a separate copy. Open a `.anyvessel` from the welcome
+screen, **File → Vessel → Open vessel**, or **Ctrl+O** in the vessel workspace.
+The project and analytical box have separate file formats.
+
+A single file holds both current loading arrangements, the active condition,
+live setting, equilibrium and GZ samples where calculated, hydro controls,
+and completed runs for each current loading. In **Hydro & RAO**, select a
+retained run to restore its heading, grid, inertia and curves. The file
+contains complex responses, mass, restoring, added mass, damping, excitation
+and diagnostics. It needs no temporary output directory. Opening checks the
+loading model, analytical results and hydro equations without rerunning BEM.
+
+Editing a loading invalidates that condition's previous runs. Save a copy
+before editing to keep older loading variants. Finish or cancel a running job
+before saving or opening. Failed or cancelled calculations are not results.
+Version 1 uses checksummed JSON with a 32 MiB limit and atomic replacement.
+The checksum detects accidental changes and does not authenticate the source.
 
 ### Loading arrangement and linked views
 
@@ -19,7 +40,7 @@ row and use **Remove selected** to delete it. Structural lightship stays in
 the ledger. You can remove every hold and tank. The teaching model accepts
 up to 64 rows per group. Each case keeps its own arrangement in memory.
 **Reset preset** restores all original rows for that case. Saving the
-mechanical project does not save this in-memory example.
+mechanical project does not save the vessel.
 
 Give each new entry a unique name. X runs forward from aft, Y is positive to
 port and heights are above keel. New compartments are rectangular. Enter the
@@ -29,12 +50,18 @@ over a compartment name for its dimensions. Check for overlaps yourself.
 
 Opening the example explicitly, editing it or calculating stability links the
 **Model**, **Waves** and **RAO** modes. The 3D model uses the loaded pose when
-equilibrium succeeds. Waves shows a unit incident wave on the static hull,
-without diffraction or motion replay. Its heading is shared with the hydro
-dialog. The period only selects a preview sample. Run **Hydro & RAO** to
-populate the six response plots. Changing the loading, heading, inertia or
-mesh clears previous responses. **Return to project** restores the separate
-mechanical workspace.
+equilibrium succeeds. Run **Hydro & RAO** or select a retained run, then
+choose a solved period in **RAO** and click **Animate response**. In **Waves**
+use **Play motion** or drag the slider through one cycle. The six readouts
+show offsets from the loaded equilibrium in metres and degrees.
+
+The vessel and every load move together about the solver's virtual G. For a
+1 m incident amplitude, each global offset is Re{RAO × exp(−iωt)}. The
+water shows the incident wave only. Motion is shown at true scale. Without
+an active response the vessel stays at equilibrium. Changing the loading,
+heading, inertia or mesh clears active motion and curves. Other completed
+runs for the same loading remain selectable. **Return to project** restores
+the separate mechanical workspace.
 
 ### Presets and comparison
 

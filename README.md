@@ -10,7 +10,7 @@ See [example inputs, run modes and limits](docs/EXAMPLES.md).
 
 ## Training BULKER and optional reference barge
 
-With the companion ANYstability wheel installed, **Stability / Ctrl+7** opens
+With the companion ANYstability wheel installed, **Examples → Training BULKER** opens
 the [Training BULKER](docs/STABILITY.md#training-bulker). Compare iron ore and
 grain, add or remove holds, tanks and fixed loads, or open **Hydro & RAO**.
 This is an illustrative, unqualified hull.
@@ -83,9 +83,9 @@ tests/             focused pytest suite
 
 Start `python run_gui.py` from this checkout. For an installed environment,
 use `python -m anymarine.gui`; see [installation and launch](docs/INSTALLATION.md). With no `--project` argument,
-the desktop opens a bundled two-body example with a stored 20-second synthetic
-replay. Press **Play**, scrub the frame slider, or select a channel to inspect
-its plot. **File â†’ Load example (two-body replay)** reopens the example.
+the desktop starts empty. Choose **Open vessel** for a saved `.anyvessel`
+or **Examples** to load a study. The bundled two-body synthetic replay is
+under **Examples → Advanced examples**. Press **Play** or scrub its frame slider.
 **Save project** asks for a destination and saves your own editable copy;
 the bundled files remain unchanged. `--project <directory>` opens your saved
 project instead. This example is synthetic demonstration data, not BEM output
@@ -360,7 +360,7 @@ BODY-to-WORLD rotation matrices and the producing snapshot's geometry. CLI uses
 `run-native --project <dir> --max-frames 1001 --wall-seconds 60`.
 Focused source checks, installed CLI/job reproduction and Windows software/OpenGL
 desktop replay have passed. These are development checks, not scientific qualification.
-Synthetic startup replay remains the default.
+Startup is empty. The synthetic replay remains available under Advanced examples.
 See TASK.md and docs/adr/ADR-014-native-jobs-and-matrix-replay.md for admission and evidence.
 
 

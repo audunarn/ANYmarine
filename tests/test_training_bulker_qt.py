@@ -20,6 +20,8 @@ def window(monkeypatch):
     w.show()
     yield w
     w._dirty = False
+    if w._stability_host and w._stability_host.bulker:
+        monkeypatch.setattr(w._stability_host.bulker, "confirm_replace", lambda: True)
     w.close()
     app.processEvents()
 
@@ -28,6 +30,8 @@ def test_first_entry_presets_live_and_retention(window):
     project = window._project
     window._mode_actions["stability"].trigger()
     host = window._stability_host
+    assert host.bulker is None and host.reference is None
+    window._examples_menu.actions()[0].trigger()
     pane = host.bulker
     assert pane is host.tabs.currentWidget()
     assert pane.result is None and pane.study.case == "ore"
@@ -128,6 +132,8 @@ def test_older_owner_retains_other_examples(window, monkeypatch):
     monkeypatch.setattr(stability_service.importlib, "import_module", missing)
     window._set_mode("stability")
     host = window._stability_host
+    host.open_bulker()
+    host.retry()
     assert host.bulker is None and host.open_button.isVisibleTo(host)
     assert "PROVIDER_UNAVAILABLE" in host.bulker_button.toolTip()
     host.open_legacy_box()
@@ -209,6 +215,19 @@ out['mesh_profile']=data['mesh']
     assert view.grid.cell("heave").series()[0].ys[0] == 5
     view.quantity.setCurrentIndex(1)
     assert view.grid.cell("pitch").series()[0].ys[0] == pytest.approx(53.130102)
+    import numpy as np
+    view.animate.click()
+    assert view.mode == "waves" and view.timer.isActive()
+    view.slider.setValue(250)
+    assert not view.timer.isActive()
+    # Fixture RAO is 3+4i on every axis. A quarter period gives +4.
+    for part in view.parts.values():
+        matrix = part.transform
+        np.testing.assert_allclose(matrix[:3,:3]@view.centre+matrix[:3,3], view.centre+4)
+    np.testing.assert_allclose(view.points[:,2], np.sin(view.phase), atol=1e-12)
+    view.slider.setValue(500)
+    hull = view.parts["hull", "Hull"].transform
+    np.testing.assert_allclose(hull[:3,:3]@view.centre+hull[:3,3], view.centre-3)
     window.open_training_bulker()
     before = d.estimate
     pane.inputs[5].setValue(30)
@@ -290,3 +309,55 @@ def test_linked_modes_and_project_isolation(window):
     window.load_example()
     assert window._central_stack.currentWidget() == window._viewport
     assert window._loading_views.mode is None
+
+
+def test_vessel_edit_save_cancel_and_restore(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    window.open_training_bulker()
+    p = window._stability_host.bulker
+    p.change_rows(0, remove=0)
+    p.change_rows(1, entry=("Tank", 105, 2, 0, 5, 3, 2), amount=50)
+    p.run.click()
+    ore = p._snapshot()
+    p.case.setCurrentIndex(1)
+    p.change_rows(2, entry=("Deck cargo", 90, 0, 20, 10000))
+    p.run.click()
+    grain = p._snapshot()
+    project = window._project
+    path = tmp_path/"edited.anyvessel"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    assert window._vessel_save.shortcut().toString() == "Ctrl+S"
+    window._vessel_save.trigger()
+    assert path.exists() and p.path == path and p.confirm_replace()
+    p.inputs[0].setValue(3000)
+    edited = p._snapshot()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+    assert not p.open_from(path) and p._snapshot() == edited
+    assert not window.close()
+    bad = tmp_path/"bad.anyvessel"
+    bad.write_text('{"broken": 0}')
+    with pytest.raises(ValueError):
+        p.open_from(bad)
+    assert p._snapshot() == edited
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window._vessel_open.trigger()
+    assert p._snapshot() == grain
+    p.case.setCurrentIndex(0)
+    assert p._snapshot() == ore
+    assert window._project is project
+    window._leave_loading()
+    assert window._actions["save"].shortcut().toString() == "Ctrl+S"
+
+
+def test_blank_start_and_untouched_vessel_roundtrip(window, tmp_path):
+    window.open_training_bulker()
+    pane = window._stability_host.bulker
+    path = tmp_path/"preset.anyvessel"
+    pane.save_to(path)
+    assert pane.open_from(path)
+    assert pane.confirm_replace()
+    assert not pane.study.custom and pane.result is None
+    pane.case.setCurrentIndex(1)
+    assert pane.study.case == "grain" and pane.result is None
+    assert pane.confirm_replace()

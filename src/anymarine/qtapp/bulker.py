@@ -1,15 +1,21 @@
 """Interactive teaching study. All mechanics belong to ANYstability."""
 from math import degrees, prod, floor
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker, Signal, QEvent
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QFileDialog, QMessageBox, QMenu,
     QDialog, QDialogButtonBox, QLineEdit, QFormLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..services import ServiceError
+from ..vessel_file import Condition, read_vessel, settings, write_vessel
+
+FILTER = "ANYmarine vessel (*.anyvessel)"
+FILE_ERRORS = (OSError, ServiceError, ValueError, TypeError, KeyError, OverflowError, ImportError)
 
 INK = "#193851"
 TEAL = "#007c78"
@@ -250,7 +256,9 @@ class BulkerPane(QScrollArea):
         study, _ = service.training_bulker("ore")
         self.study, self.result = study, None
         self.geometry = None
-        self.saved = {}
+        self.saved = {"ore": Condition(study), "grain": Condition(service.training_bulker("grain")[0])}
+        self._clean = self.saved.copy()
+        self.path = None
         self.hydro = None
         self.setWidgetResizable(True)
         body = QWidget()
@@ -262,6 +270,13 @@ class BulkerPane(QScrollArea):
         outer.setSpacing(9)
         top = QHBoxLayout()
         top.addWidget(label("Training BULKER", "title"))
+        self.vessel = QPushButton("Vessel")
+        menu = QMenu(self.vessel)
+        menu.addAction("Open vessel…", self.open_vessel)
+        menu.addAction("Save vessel", lambda: self.save_vessel())
+        menu.addAction("Save vessel as…", lambda: self.save_vessel(True))
+        self.vessel.setMenu(menu)
+        top.addWidget(self.vessel)
         self.case = QComboBox()
         self.case.addItem("Iron ore", "ore")
         self.case.addItem("Grain", "grain")
@@ -278,8 +293,13 @@ class BulkerPane(QScrollArea):
         for control in (self.live, self.run, self.hydro_button):
             top.addWidget(control)
         outer.addLayout(top)
-        outer.addWidget(label("Illustrative hull and ballast  ·  NAPA training loads  ·  "
-                              "Positive trim by bow, heel to starboard  ·  Teaching use only"))
+        info = QHBoxLayout()
+        self.document = label("Unsaved vessel")
+        self.document.setTextFormat(Qt.TextFormat.PlainText)
+        self.document.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        info.addWidget(self.document, 1)
+        info.addWidget(label("Illustrative hull  ·  NAPA training loads  ·  Positive trim by bow, heel to starboard  ·  Teaching only"))
+        outer.addLayout(info)
         strip = QHBoxLayout()
         self.metrics = []
         for title in ("Cargo  /  t", "Displacement  /  t", "KG  /  m", "Draught  /  m",
@@ -357,7 +377,7 @@ class BulkerPane(QScrollArea):
         self.case.currentIndexChanged.connect(self._switch)
         self.reset.clicked.connect(self._reset)
         self.run.clicked.connect(lambda: self._refresh(True))
-        self.live.toggled.connect(self._edit)
+        self.live.toggled.connect(lambda enabled: self._refresh(True) if enabled else None)
         self._populate(study)
 
     def _selection(self):
@@ -444,7 +464,10 @@ class BulkerPane(QScrollArea):
             self.hydro.loading_changed()
         self._rebuild()
         self._restore_controls()
-        self._refresh(self.live.isChecked())
+        if not changed and self.result is not None:
+            self._render()
+        else:
+            self._refresh(self.live.isChecked())
 
     def _restore_controls(self):
         study = self.study
@@ -457,17 +480,112 @@ class BulkerPane(QScrollArea):
                 else:
                     spin.setValue(100*study.fractions[i-n])
 
-    def _switch(self):
-        self.saved[self.study.case] = self.study
-        key = self.case.currentData()
+    def _snapshot(self):
+        return self.hydro.snapshot() if self.hydro else Condition(self.study, self.result)
+
+    def _states(self):
+        return {**self.saved, self.study.case: self._snapshot()}
+
+    def _running(self):
+        return self.hydro is not None and self.hydro.process is not None
+
+    def _restore_state(self, state):
+        self.study, self.result = state.study, state.result
+        with QSignalBlocker(self.case):
+            self.case.setCurrentIndex(self.case.findData(self.study.case))
+        self._rebuild()
+        self._restore_controls()
+        self.status.setText("Retained equilibrium and GZ · teaching model" if self.result else
+                            "Choose Calculate model or Live model for hydrostatics.")
+        self._render()
+        if self.hydro or state.runs or state.controls != settings():
+            self.hydro_dialog().restore(state)
+
+    def save_to(self, path):
+        if self._running():
+            raise ValueError("Wait for hydro to finish or cancel the run before saving.")
+        states = self._states()
+        write_vessel(path, self.study.case, self.live.isChecked(), states, self.service)
+        self._clean = states
+        self._set_path(path)
+
+    def _set_path(self, path):
+        self.path = Path(path)
+        self.document.setText(self.path.name)
+        self.document.setToolTip(str(self.path))
+
+    def save_vessel(self, save_as=False):
+        path = None if save_as else self.path
+        if path is None:
+            name, _ = QFileDialog.getSaveFileName(self, "Save vessel and results",
+                                                  str(self.path or "Training BULKER.anyvessel"), FILTER)
+            if not name:
+                return False
+            path = Path(name)
+            if path.suffix.lower() != ".anyvessel":
+                path = Path(name+".anyvessel")
+                if path.exists() and QMessageBox.question(
+                        self, "Replace vessel?", f"Replace {path.name}?") != QMessageBox.StandardButton.Yes:
+                    return False
         try:
-            target = self.saved.get(key) or self.service.training_bulker(key)[0]
-        except ServiceError as error:
+            self.save_to(path)
+        except FILE_ERRORS as error:
+            QMessageBox.warning(self, "Vessel not saved", str(error))
+            return False
+        self.status.setText(f"Saved both loading conditions to {path.name}")
+        return True
+
+    def confirm_replace(self):
+        if self._states() == self._clean:
+            return True
+        choice = QMessageBox.StandardButton
+        answer = QMessageBox.question(self, "Unsaved vessel",
+                                      "Save the modified vessel and its results?",
+                                      choice.Save | choice.Discard | choice.Cancel, choice.Save)
+        return answer == choice.Discard or (answer == choice.Save and self.save_vessel())
+
+    def open_from(self, path):
+        if self._running():
+            raise ValueError("Wait for hydro to finish or cancel the run before opening a vessel.")
+        return self.adopt_document(path, read_vessel(path, self.service))
+
+    def adopt_document(self, path, document):
+        if self._running():
+            raise ValueError("Finish or cancel hydro before opening another vessel.")
+        active, live, states = document
+        if not self.confirm_replace():
+            return False
+        if self.path == Path(path):
+            # Save from the confirmation may have just replaced this same file.
+            active, live, states = read_vessel(path, self.service)
+        self.saved = states.copy()
+        self._clean = states
+        self._set_path(path)
+        with QSignalBlocker(self.live):
+            self.live.setChecked(live)
+        self._restore_state(states[active])
+        return True
+
+    def open_vessel(self):
+        name, _ = QFileDialog.getOpenFileName(self, "Open vessel and results",
+                                              str(self.path.parent) if self.path else "", FILTER)
+        if name:
+            try:
+                return self.open_from(name)
+            except FILE_ERRORS as error:
+                QMessageBox.warning(self, "Vessel not opened", str(error))
+        return False
+
+    def _switch(self):
+        if self._running():
             with QSignalBlocker(self.case):
                 self.case.setCurrentIndex(self.case.findData(self.study.case))
-            self.status.setText(str(error))
+            self.status.setText("Finish or cancel hydro before switching conditions.")
             return
-        self._populate(target)
+        self.saved[self.study.case] = self._snapshot()
+        self._restore_state(self.saved[self.case.currentData()])
+        if self.live.isChecked() and self.result is None:
+            self._refresh(True)
 
     def _reset(self):
         try:
@@ -495,6 +613,8 @@ class BulkerPane(QScrollArea):
             if self.hydro and self.study != old:
                 self.hydro.loading_changed()
         except ServiceError as error:
+            if self.hydro:
+                self.hydro.loading_changed()
             self._restore_controls()
             self.status.setText(str(error))
             self._render()

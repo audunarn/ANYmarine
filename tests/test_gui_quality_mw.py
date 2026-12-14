@@ -142,6 +142,7 @@ def test_jobs_menu_is_grouped_and_keeps_every_entry(window):
         assert kept in texts
     assert sum(a.isSeparator() for a in jobs.actions()) >= 2
     assert texts[0] == "Run &linear development job" and texts[-1] == "Cancel &all jobs"
+    assert texts[1] == "Study run modes\u2026"
     assert texts.index("Run &linear development job") < texts.index("&Run synthetic job")
     synthetic = next(a for a in jobs.actions() if a.text() == "&Run synthetic job")
     assert "synthetic" in synthetic.toolTip().lower() and synthetic.toolTip() != synthetic.text()
@@ -195,17 +196,19 @@ def test_f18_welcome_overlay_and_tree_placeholder(qapp, window, monkeypatch):
     assert welcome.parent() is window._viewport and welcome.parent() is not window.viewer   # not part of the 3D view
     assert window._viewport_layout.indexOf(welcome) < 0                                     # not in the layout: fit unaffected
     labels = sorted(b.text() for b in welcome.findChildren(QPushButton))
-    assert labels == ["Help", "Open project", "Try an example"]
+    assert labels == ["Examples", "Help", "Open project", "Open vessel"]
     assert welcome.geometry().intersects(window.viewer.geometry()) and window._viewport.rect().contains(welcome.geometry())
     assert window._tree_placeholder.text().startswith("No project open") and window._tree_placeholder.isVisibleTo(window._tree)
     calls = []
     monkeypatch.setattr(window, "_open_project", lambda: calls.append("open"))
     monkeypatch.setattr(window, "_show_loading_help", lambda: calls.append("help"))
-    for button in welcome.findChildren(QPushButton):
-        if button.text() != "Try an example":
-            button.click()
-    assert sorted(calls) == ["help", "open"]
-    next(b for b in welcome.findChildren(QPushButton) if b.text() == "Try an example").click()
+    monkeypatch.setattr(window, "_vessel_action", lambda op: calls.append("vessel-"+op))
+    welcome.help_button.click()
+    welcome.open_button.click()
+    welcome.vessel_button.click()
+    assert calls == ["help", "open", "vessel-open"]
+    assert welcome.example_button.menu() is window._examples_menu
+    next(a for a in window._advanced_examples_menu.actions() if "two-body replay" in a.text()).trigger()
     _pump(qapp)
     assert window._project is not None and not welcome.isVisibleTo(window._viewport)
     assert not window._tree_placeholder.isVisibleTo(window._tree)

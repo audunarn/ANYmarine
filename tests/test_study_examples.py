@@ -19,9 +19,9 @@ def comparison(tmp_path):
     path=tmp_path/'reference.json';reference.write(data,path);return path
 
 
-def test_five_primary_entries():
-    assert len(PRIMARY_EXAMPLES)==5
-    assert len(set(k for k,_ in PRIMARY_EXAMPLES))==5
+def test_primary_entries():
+    assert PRIMARY_EXAMPLES[0][0]=="bulker"
+    assert len(set(k for k,_ in PRIMARY_EXAMPLES))==len(PRIMARY_EXAMPLES)
 
 
 def test_pair_and_roundtrip(comparison, tmp_path):
@@ -118,8 +118,8 @@ def test_qt_catalog_loading_never_submits(comparison, monkeypatch):
     for name in ('submit_native','submit_equilibrium','submit_hams','submit'):
         monkeypatch.setattr(win._job_manager,name,forbidden)
     actions=[a for a in win._examples_menu.actions() if not a.isSeparator()]
-    assert [a.text() for a in actions[:5]]==[label for _,label in PRIMARY_EXAMPLES]
-    assert actions[5].menu().title()=='Advanced examples'
+    assert [a.text() for a in actions[:len(PRIMARY_EXAMPLES)]]==[label for _,label in PRIMARY_EXAMPLES]
+    assert actions[len(PRIMARY_EXAMPLES)].menu().title()=='Advanced examples'
     win.load_l01_study_example(count=2)
     assert len(win._project.bodies)==2
     notices=[]
