@@ -6,22 +6,16 @@ from .bulker_rao import GRAVITY, body_frame
 
 def prism(outline, bottom, top):
     """Extrude a convex plan in hull coordinates with outward triangle winding."""
-    ring = np.asarray(outline, float)
-    x, y = ring.T
-    if np.dot(x, np.roll(y, -1)) < np.dot(y, np.roll(x, -1)):
-        ring = ring[::-1]
-    n = len(ring)
-    points = np.column_stack((np.tile(ring, (2, 1)), np.repeat([bottom, top], n)))
-    faces = []
-    for i in range(n):
-        j = (i+1) % n
-        faces.extend(((i, j, j+n), (i, j+n, i+n)))
-    for i in range(1, n-1):
-        faces.extend(((0, i+1, i), (n, n+i, n+i+1)))
-    return points, np.asarray(faces, dtype=np.uint32)
+    from anygeometry.marine_prism import prism_boundary
+    from anymesher.marine_panels import triangulate_convex
+
+    points, loops = prism_boundary(outline, bottom, top)
+    return points, triangulate_convex(loops)
 
 
 def loading_parts(study, pose):
+    from anygeometry.marine_prism import rectangular_plan
+
     geometry = study.arrangement
     xs, heights = zip(*geometry.profile)
     mid = (min(xs)+max(xs))/2
@@ -37,8 +31,7 @@ def loading_parts(study, pose):
     for kind, boxes in (("cargo", geometry.cargo), ("ballast", geometry.ballast)):
         for box in boxes:
             load = box.load
-            dx, dy = box.length/2, box.width/2
-            outline = [(load.x+i*dx, load.y+j*dy) for i,j in ((-1,-1),(1,-1),(1,1),(-1,1))]
+            outline = rectangular_plan(load.x, load.y, box.length, box.width)
             bottom = load.z-box.filled_height/2
             points, triangles = prism(outline, bottom, bottom+box.height)
             yield "envelope", load.name, world(points), triangles

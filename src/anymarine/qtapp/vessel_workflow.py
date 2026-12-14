@@ -8,9 +8,9 @@ class VesselWorkflow(QFrame):
         ("loading", "Loading", "Edit holds, ballast tanks and fixed loads"),
         ("model", "3D model", "Inspect the current load arrangement"),
         ("stability", "Stability", "Review equilibrium and the righting lever (GZ) curve"),
-        ("hydro", "Hydro…", "Choose inertia, wave heading and mesh or restore a run"),
-        ("rao", "RAOs", "Inspect response amplitude operators and phase for all six motions"),
-        ("waves", "Motion", "Choose a wave period and play or scrub the response"),
+        ("hydro", "Hydro…", "Edit the heading table, choose inertia and mesh, or restore a run"),
+        ("rao", "RAOs", "Choose a solved heading and inspect amplitude and phase for all six motions"),
+        ("waves", "Motion", "Choose a heading and wave period, then play or scrub the response"),
     )
 
     def __init__(self, window, pane):
@@ -63,6 +63,10 @@ class VesselWorkflow(QFrame):
         self.next.setProperty("primary", True)
         self.next.clicked.connect(lambda: self.go(self.target))
         row.addWidget(self.next)
+        self.panels = QPushButton("Panels…")
+        self.panels.setToolTip("Balance the current condition and inspect or remesh its panels")
+        self.panels.clicked.connect(lambda: pane.hydro_dialog().open_mesh())
+        row.addWidget(self.panels)
         self.save = QPushButton("Save vessel")
         self.save.setToolTip("Save all conditions and results together (Ctrl+S)")
         self.save.clicked.connect(lambda: pane.save_vessel())
@@ -131,6 +135,7 @@ class VesselWorkflow(QFrame):
         ready = pane.result is not None and hydro is not None and hydro.response is not None
         pane.run.setVisible(pane.result is not None)
         pane.case.setEnabled(not busy)
+        self.panels.setEnabled(not busy)
         self.save.setEnabled(not busy)
         self.save.setText("Save vessel *" if pane._states() != pane._clean else "Save vessel")
         if busy:
@@ -144,14 +149,20 @@ class VesselWorkflow(QFrame):
         elif not ready:
             hint = ("Stability available. Select a saved run or run hydro for the new settings."
                     if hydro and hydro.runs else
-                    "Stability available. Choose inertia, heading and mesh to calculate vessel motion.")
+                    "Stability available. Set the heading table, inertia and mesh in Hydro.")
             if mode == "waves":
                 hint = "Waves only. " + hint
-            action = "Set up hydro…", "hydro"
+            action = "Hydro and headings…", "hydro"
         else:
-            warning = hydro.selected >= 0 and hydro.runs[hydro.selected]["reciprocity"]["exceeds"]
-            hint = f"RAOs at {hydro.heading.currentData()}°. "
-            if warning:
+            heading = hydro.heading.currentData()
+            hint = f"RAOs at {heading}°. "
+            run = hydro.runs[hydro.selected] if hydro.selected >= 0 else None
+            if run and "headings" in run:
+                headings = run["headings"]
+                index = headings.index(heading)
+                hint = f"RAOs at {heading}° ({index+1} of {len(headings)}). "
+                run = run["runs"][index]
+            if run and run["reciprocity"]["exceeds"]:
                 hint += "Reciprocity exceeds 2%. "
             if mode == "waves":
                 hint += "Choose a period, then play or scrub one cycle."

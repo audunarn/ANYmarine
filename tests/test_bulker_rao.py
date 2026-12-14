@@ -31,6 +31,39 @@ def test_inclined_wet_mesh_and_rotation(case, profile):
         r.panel_body(study,replace(pose,draft=pose.draft+.1))
 
 
+def test_heading_table_validation():
+    assert r.parse_headings(["180", 22.5, 90.0, " 0 "]) == (180, 22.5, 90, 0)
+    assert all(type(h) is int for h in r.parse_headings([90.0, "45"]))
+    for bad in ([], [360], [-1], [float("nan")], [float("inf")], ["x"], [True], [90, 90.0],
+                [None], "90", [0]*0, list(range(73))):
+        with pytest.raises(ValueError):
+            r.parse_headings(bad)
+    assert r.valid_heading(10) and r.valid_heading(22.5) and r.valid_heading(0)
+    assert not any(r.valid_heading(h) for h in (360, -1, 90.0, True, "90", float("nan"), 359.5+1))
+
+
+def test_batch_is_sequential_ordered_and_all_or_nothing(monkeypatch):
+    calls = []
+    def fake(spec):
+        calls.append(spec["heading"])
+        if spec["heading"] == 45:
+            raise ValueError("boom")
+        return dict(inputs=spec)
+    monkeypatch.setattr(r, "solve", fake)
+    base = dict(case="ore", holds=[1.], ballast=[0.], mesh="original", radii=[1., 2., 2.])
+    ok = r.solve_batch(dict(base, headings=[180, 22.5, 0]))
+    assert calls == [180, 22.5, 0] and ok["headings"] == [180, 22.5, 0]
+    assert [run["inputs"]["heading"] for run in ok["runs"]] == [180, 22.5, 0]
+    assert all("headings" not in run["inputs"] for run in ok["runs"])
+    calls.clear()
+    with pytest.raises(ValueError, match="boom"):
+        r.solve_batch(dict(base, headings=[180, 45, 0]))
+    assert calls == [180, 45]
+    for bad in (dict(base, heading=90), dict(base, headings=[90.0]), dict(base, headings=[90, 90])):
+        with pytest.raises(ValueError):
+            r.solve_batch(bad)
+
+
 @pytest.mark.parametrize("radii", [None, [0,1,1], [1,2,3], [1,2], [True,1,1], [np.nan,2,2]])
 def test_no_default_inertia(radii):
     with pytest.raises(ValueError):

@@ -80,8 +80,17 @@ def run(args):
                                          composition=args.composition).to_dict()
             text = json.dumps(payload, allow_nan=False)
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            with args.output.open("x", encoding="utf-8") as stream:
-                stream.write(text)
+            # Publish only the complete JSON. Cancellation cannot expose a
+            # truncated file under the requested pressure or RAO filename.
+            import os
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
+                ready = Path(stage)/args.output.name
+                ready.write_text(text, encoding="utf-8")
+                if os.name == "nt":
+                    ready.rename(args.output)
+                else:
+                    os.link(ready, args.output)
     except Exception as exc:
         raise ServiceError(f"OrcaWave {args.action} failed: {exc}") from exc
     print(args.output)

@@ -29,6 +29,25 @@ on **Save vessel** marks changed study data. **Jobs → Study run modes** lists
 the steps for the current vessel. The **Vessel** menu also switches to other
 studies or back to the mechanical project, which has separate run options.
 
+### Several headings in one run
+
+In **Hydro & RAO**, edit the **Wave heading table** (propagation degrees,
+0° up to but excluding 360°, fractions allowed, no duplicates, at most 72) with
+**Add heading**, **Remove selected**, direct cell edits or a preset (five
+headings, every 45° or every 30°). Editing the table enables **Run every
+heading in the table** automatically. Press the Run button showing the heading
+count. Each direction uses its own ANYhydro request with the usual time limit.
+Cancellation, failure, timeout or a refused record discards the batch.
+Only a complete, validated batch appears in the history.
+
+Select a solved row or use the **Heading** list in Hydro, RAOs or Motion to
+switch results without a rerun. **Edit headings…** returns to the table.
+Changing the table, mesh or inertia clears the active plots until you run
+again or restore a saved run. Saved vessels keep the active table, the selected heading and every
+per-heading record, rechecked on opening. With the box unticked a run uses the
+single selected heading as before, and older files open unchanged. Rerun and
+compare is exact for the whole table and names the differing heading.
+
 ### Reproduce a calculation
 
 Choose **Hydro → Run history**, select a run and press **Rerun and compare**.
@@ -130,6 +149,10 @@ ballast and partial-fill centres are illustrative. The deck and keel limit
 the GZ curve. The example cannot verify the published peak or regulatory criteria.
 
 ### Hydro & RAO
+
+Open [Panels…](PANEL_MODEL.md) to inspect, remesh, or export the current
+equilibrium mesh. Use matching ANYgeometry, ANYmesher and ANYfileIO builds.
+The local example supports custom strip counts, spacing and topology.
 
 The local run requires ANYhydro 0.2.3 with Capytaine 3.0 and its dependencies.
 Use the matching ANYstability build with `bulker.loading_inertia`.

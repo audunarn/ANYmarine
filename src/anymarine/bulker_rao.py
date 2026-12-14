@@ -1,6 +1,6 @@
 """Training BULKER single-heading frequency-domain development worker."""
 import json
-from math import cos, radians, tan
+from math import isfinite, radians
 from pathlib import Path
 import sys
 
@@ -24,41 +24,95 @@ MESHES = {
     "section3": (5, 22, 48, 26, True),
 }
 DEFAULT_MESH = "original"
+MAX_PANELS = 12_288  # ANYhydro Capytaine adapter ceiling
+
+
+def mesh_topology(profile):
+    return "triangles" if isinstance(profile, str) and profile.startswith("tri1-") else "quad_first"
+
+
+def mesh_profile(ends, middle, across, vertical, graded, *, topology="quad_first"):
+    """Stable vessel/worker key for the complete prism discretisation."""
+    counts = ends, middle, across, vertical
+    if (not all(type(n) is int and 1 <= n <= 256 for n in counts)
+            or across < 2 or type(graded) is not bool):
+        raise ValueError("Use 1–256 strips per direction and at least two across the beam")
+    if topology != "quad_first":
+        from anymesher.marine_panels import panel_count as count
+        if count(*counts, topology=topology) > MAX_PANELS:
+            raise ValueError("Triangles exceed 12,288 panels. Choose a coarser preset or Quad first.")
+        return f"tri1-{ends}-{middle}-{across}-{vertical}-{int(graded)}"
+    if 2*(2*ends+middle)*(across+vertical) > MAX_PANELS:
+        raise ValueError(f"Hull and lid exceed the {MAX_PANELS:,}-panel backend limit")
+    for name, recipe in MESHES.items():
+        if recipe == (*counts, graded):
+            return name
+    return f"prism1-{ends}-{middle}-{across}-{vertical}-{int(graded)}"
+
+
+def mesh_parameters(profile):
+    if type(profile) is str and profile in MESHES:
+        return MESHES[profile]
+    if type(profile) is str and len(profile) <= 25:
+        parts = profile.split("-")
+        if (len(parts) == 6 and parts[0] in ("prism1", "tri1") and parts[-1] in ("0", "1")
+                and all(v.isascii() and v.isdigit() for v in parts[1:5])):
+            recipe = (*map(int, parts[1:5]), parts[-1] == "1")
+            if mesh_profile(*recipe, topology=mesh_topology(profile)) == profile:
+                return recipe
+    raise ValueError("Unknown Training BULKER mesh")
 
 
 def panel_count(mesh):
-    if type(mesh) is not str or mesh not in MESHES:
-        raise ValueError("Unknown Training BULKER mesh")
-    ends, middle, across, vertical, _ = MESHES[mesh]
+    ends, middle, across, vertical, _ = mesh_parameters(mesh)
+    if mesh_topology(mesh) == "triangles":
+        from anymesher.marine_panels import panel_count as count
+        return count(ends, middle, across, vertical, topology="triangles")
     return 2*(2*ends+middle)*(across+vertical)
 
 
 PANEL_COUNT = panel_count(DEFAULT_MESH)
 GRAVITY = 9.81
+# Document/table guard only. Every heading is still one single-direction solve.
+MAX_HEADINGS = 72
 
 
-def _mesh(hydro, panels, lid, interior):
-    vertices, index, faces, sizes = [], {}, [], []
-    for points in panels:
-        poly = []
-        for point in points:
-            key = tuple(point)
-            if key not in index:
-                index[key] = len(vertices)
-                vertices.append(point)
-            if index[key] not in poly:
-                poly.append(index[key])
-        if len(poly) not in (3,4):
-            raise ValueError("Degenerate BULKER panel")
-        pts = np.array([vertices[i] for i in poly])
-        normal = np.cross(pts[1]-pts[0], pts[2]-pts[0])
-        direction = np.array([0.,0.,-1.]) if lid else pts.mean(axis=0)-interior
-        if normal @ direction <= 0:
-            raise ValueError("Invalid BULKER panel winding")
-        sizes.append(len(poly))
-        faces.append(poly+[-1]*(4-len(poly)))
-    return hydro.HydroPanelMesh(vertices, faces, sizes, BODY, not lid,
-                                ("training-bulker-prism-v1",), "")
+def valid_heading(value):
+    """Canonical propagation degree: int when integral, else finite float, 0 <= h < 360."""
+    if type(value) is int:
+        return 0 <= value < 360
+    return (type(value) is float and isfinite(value) and 0 <= value < 360
+            and value != int(value))
+
+
+def parse_headings(values):
+    """Ordered, unique, canonical propagation degrees from numbers or table text."""
+    if isinstance(values, (str, bytes)) or not hasattr(values, "__iter__"):
+        raise ValueError("Headings must be a list of degrees")
+    out = []
+    for value in values:
+        if type(value) is bool:
+            raise ValueError("Heading must be a number")
+        try:
+            number = float(value.strip() if isinstance(value, str) else value)
+        except (TypeError, ValueError):
+            raise ValueError(f"Heading {value!r} is not a number") from None
+        if not isfinite(number) or not 0 <= number < 360:
+            raise ValueError(f"Heading {value} must be at least 0° and below 360°")
+        number = int(number) if number == int(number) else number
+        if number in out:
+            raise ValueError(f"Heading {number}° is listed twice")
+        out.append(number)
+    if not 1 <= len(out) <= MAX_HEADINGS:
+        raise ValueError(f"Choose between 1 and {MAX_HEADINGS} headings")
+    return tuple(out)
+
+
+def heading_spec(spec, heading):
+    """Single-heading run inputs derived from batch inputs."""
+    single = {key: value for key, value in spec.items() if key != "headings"}
+    single["heading"] = heading
+    return single
 
 
 def body_frame(study, pose, mid):
@@ -76,51 +130,39 @@ def body_frame(study, pose, mid):
     return rotation, origin, centre, offset
 
 
+def panel_geometry(study, pose):
+    """Supply the equilibrium frame to the geometry owner."""
+    from anystability.reference.bulker import LENGTH, BEAM, TAPER
+    from anygeometry.marine_prism import WetPrism
+
+    rotation, origin, centre, offset = body_frame(study, pose, LENGTH/2)
+    shape = WetPrism.at_attitude(length=LENGTH, beam=BEAM, taper=TAPER, draft=pose.draft,
+                                 heel=pose.heel_rad, trim=pose.trim_rad,
+                                 rotation=rotation, origin=origin)
+    return shape, rotation, centre, offset
+
+
 def panel_body(study, pose, mesh=DEFAULT_MESH):
-    """Construct the actual inclined waterline directly on the synthetic prism."""
+    """Build the solver's hull and numerical lid at equilibrium."""
     import anyhydro as hydro
     from anyhydro.hydrostatics_exact import immersed_volume_moments
-    from anystability.reference.bulker import LENGTH, BEAM, TAPER, RHO
+    from anymesher.marine_panels import mesh_prism
+    from anystability.reference.bulker import RHO
 
     g = study.total
-    rotation, origin, centre, offset = body_frame(study, pose, LENGTH/2)
-    a = -tan(pose.trim_rad)/cos(pose.heel_rad)
-    b = -tan(pose.heel_rad)
-    hull, lid = [], []
-    count = panel_count(mesh)
-    ends, middle, across, vertical, graded = MESHES[mesh]
-    stations = [*np.linspace(0, TAPER, ends, endpoint=False),
-                *np.linspace(TAPER, LENGTH-TAPER, middle, endpoint=False),
-                *np.linspace(LENGTH-TAPER, LENGTH, ends+1)]
-    # Cosine spacing concentrates panels at the chines and waterline.
-    if graded:
-        beam_nodes = -np.cos(np.linspace(0., np.pi, across+1))
-        levels = (1-np.cos(np.linspace(0., np.pi, vertical+1)))/2
-    sections = []
-    for station in stations:
-        x = station-LENGTH/2
-        width = BEAM/2*min(1., station/TAPER, (LENGTH-station)/TAPER)
-        section = np.empty((across+1,vertical+1,3))
-        ys = width*beam_nodes if graded else np.linspace(-width, width, across+1)
-        for j,y in enumerate(ys):
-            height = pose.draft+a*x+b*y
-            for k in range(vertical+1):
-                z = height*levels[k] if graded else height*k/vertical
-                section[j,k] = origin + rotation @ [x,y,z]
-            section[j,vertical,2] = 0.
-        sections.append(section)
-    for left, right in zip(sections, sections[1:]):
-        for i in range(across):
-            for k, panels in ((0,hull), (vertical,lid)):
-                panels.append((left[i,k], left[i+1,k], right[i+1,k], right[i,k]))
-        for i in range(vertical):
-            hull.append((left[0,i], right[0,i], right[0,i+1], left[0,i+1]))
-            hull.append((left[-1,i], left[-1,i+1], right[-1,i+1], right[-1,i]))
-    if len(hull)+len(lid) != count:
-        raise ValueError("Unexpected hull and lid panel count")
-    inside = origin + rotation @ [0.,0.,pose.draft/2]
-    wet = _mesh(hydro, hull, False, inside)
-    cap = _mesh(hydro, lid, True, inside)
+    shape, rotation, centre, offset = panel_geometry(study, pose)
+    recipe = mesh_parameters(mesh)
+    hull, lid = mesh_prism(shape, resolution=recipe[:4], graded=recipe[4], max_panels=MAX_PANELS,
+                           topology=mesh_topology(mesh))
+
+    def adapt(surface, outward):
+        try:
+            return hydro.HydroPanelMesh(surface.vertices, surface.faces, surface.face_sizes,
+                                        BODY, outward, ("training-bulker-prism-v1",), "")
+        except hydro.HydroError as exc:
+            raise ValueError(f"ANYhydro refused the panel model. {exc}") from exc
+
+    wet, cap = adapt(hull, True), adapt(lid, False)
     volume, moments = immersed_volume_moments(wet.vertices, wet.faces)
     if (abs(volume*RHO-g.kg) > 1e-8*g.kg or
             np.linalg.norm(moments[:2]/volume-centre[:2]) > 1e-7):
@@ -192,7 +234,7 @@ def solve(spec, *, coefficient_path=None):
     mesh = spec.get("mesh", "original")
     count = panel_count(mesh)
     heading = spec["heading"]
-    if type(heading) is not int or heading not in (0, 45, 90, 135, 180):
+    if not valid_heading(heading):
         raise ValueError("Choose one wave propagation direction")
     options = {"layout": spec["layout"]} if "layout" in spec else {}
     study = bulker.load(spec["case"], spec["holds"], spec["ballast"], **options)
@@ -245,15 +287,34 @@ def solve(spec, *, coefficient_path=None):
                                                        ds.excitation_force.values[:,0].imag), axis=-1).tolist()),
                 reciprocity=dataset_reciprocity(ds), panels=count, mesh_profile=mesh,
                 wet_panels=len(body.mesh.faces), lid_panels=len(body.lid_mesh.faces),
-                mesh=body.mesh.mesh_hash, dataset=hydro.dataset_content_hash(ds),
+                mesh=body.mesh.mesh_hash, lid_mesh=body.lid_mesh.mesh_hash,
+                dataset=hydro.dataset_content_hash(ds),
                 centre=body.rotation_center, backend=ds.attrs["backend_version"],
                 convention=ds.attrs["phasor_convention"], units="m/m, rad/m",
                 status="unqualified training response")
 
 
+def solve_batch(spec):
+    """Sequential single-direction solves. Any failure discards the whole batch."""
+    if type(spec) is not dict or "heading" in spec or "headings" not in spec:
+        raise ValueError("Incomplete or unexpected BULKER batch settings")
+    headings = parse_headings(spec["headings"])
+    if (spec["headings"] != list(headings) or
+            any(type(a) is not type(b) for a, b in zip(spec["headings"], headings))):
+        raise ValueError("Headings are not in canonical form")
+    runs = []
+    for heading in headings:
+        single = heading_spec(spec, heading)
+        run = solve(single)
+        if run["inputs"] != single:
+            raise ValueError("Heading result does not match its request")
+        runs.append(run)
+    return dict(inputs=spec, headings=list(headings), runs=runs)
+
+
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
     inputs = json.loads((directory/"inputs.json").read_text(encoding="utf8"))
-    result = solve(inputs)
+    result = solve_batch(inputs) if "headings" in inputs else solve(inputs)
     with (directory/"response.json").open("x", encoding="utf8") as out:
         json.dump(result, out, allow_nan=False, indent=2)

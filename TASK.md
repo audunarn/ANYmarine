@@ -9310,3 +9310,95 @@ path repair in h2.log. h3.log has five native tests including licensed solve,
 h4.log rechecks the added surface refusal. m3.log has 49 marine passes after
 redirecting Numba cache (diagnose.log). GUI checks used offscreen software
 rendering and local PySide6 6.12.0, outside the packaged GUI version range.
+
+## Training BULKER multi-heading RAOs — 2026-12-14
+
+Hydro accepts an editable propagation table. A single run queues one bounded
+ANYhydro process per heading. Only complete ordered results enter history.
+The shared example, blank and reopened vessel workflows use the same UI.
+Sonnet implemented the batch and persistence changes. Astra handled the
+cross-view signal ordering, Qt dialog lifecycle and example integration
+after the worker exited. Preserve the existing per-heading timeout and
+single-direction backend ceiling. No numerical qualification or release.
+
+Evidence C:/ANYworkspaceWork/anymarine-heading-1214. The initial tests1
+run caught busy state and QDialog.done shadowing, tests2 caught encoding.
+Final applicable results across tests1, tests2 and tests4 cover 71 passing
+cases. The example1 and rerun checks exercised the menu and an actual
+640-panel 180°, 67.5°, 270° solve, save, reopen and exact comparison over
+nine periods. Radiation damping reciprocity 3.44% exceeds 2%. The warning
+remains visible. final-view checked the delivered example and table selection.
+## Panel manager — development integration, 14 December 2026
+
+Scope is a development workflow for equilibrium panels. ANYgeometry owns the
+inclined physical envelope, ANYmesher the discretization and conformity,
+ANYfileIO the exchange files, ANYhydro the panel records and hydrodynamics,
+ANYstability the loading and equilibrium, ANY3dView the viewer, ANYmarine
+the UI and study state. Preserve current multi-heading changes and all
+concurrent owner work. Astra integrates cross-repository contracts, file
+ownership and geometry following the user clarification. Check both existing
+conditions and all eight presets against pre-move hull and lid identities.
+A mismatch blocks compatibility until its cause is understood. Exercise
+custom remesh, refusal, viewer, saving and live solver. No qualification.
+
+The subscription workers delivered the bounded viewer and structured mesher.
+Astra integrated the owner modules, geometry, topology and sizing options,
+vessel persistence, project edits, preview binding, and vendor UI directly.
+These changes require one compatible recipe across the mesher, vessel
+reader, preview and solver. Existing source changes and other work in
+ANYmesher remain separate. Source integration only, no release.
+
+Evidence under C:/ANYworkspaceWork/anymarine-panel-1214
+- compat2 matched baseline hull and lid hashes in 32 cases. gui1 and tri2
+  ran two headings at nine periods with 768 mixed and 776 triangular panels.
+  Both reopened with identical preview/result hashes. Radiation damping
+  reciprocity warnings remain at 2.88% and 2.20% respectively.
+- finalview2 reopened both runs in BULKER-panels.anyvessel and exercised
+  sizing by length. Open-BULKER.cmd uses matching workspace sources.
+- native2 created preview.owd from the mixed preview with test radii
+  12/48/49 m and CG z -1 m. full_native solved that file in OrcaWave
+  12.0a, imported pressures at both headings and six-DOF RAOs at all nine
+  periods. The vendor stored axes in sorted order. This checks exchange,
+  not inertia equivalence or design accuracy.
+- marine6 logged 181 passed, one unavailable calculated-wave example skip.
+  verify.py explicitly isolated Qt INI settings and shut down QApplication
+  after earlier Windows settings and teardown failures. mesher2 passed 42,
+  plus two geometry and one file exchange check from owners1.
+  The combined pytest collection conflict, failed preview checks and licence
+  denial are retained. The final view and network-licensed checks succeeded.
+
+## Study start and exchange workflow, 14 December 2026
+Five input paths. Use the existing provider boundaries. Verify independent
+pressure extraction, panel sizing and mass assumptions, import and handoff.
+The exchange widget is a bounded subscription assignment. Astra owns
+coupled input routing, reference frames and physical admission across
+ANYstability, ANYhydro, ANYfileIO, application services and main window.
+Do not infer inertia or topsides from a wetted surface.
+
+Implemented Start a study with direct GDF/OWD, displacement and component
+loading, combined vessel, native extraction, and initial restoring routes.
+No change to stability geometry admission or to the BULKER solver.
+Review in C:/ANYworkspaceWork/anymarine-workflow-1214/review checked the
+neutral formulas. Datum selection, a clear point-mass refusal and reported
+balance residuals address the review. Free-floating OrcaWave infers CG x/y
+from CB. The diagnostic assumes heave is free and never claims verified GM.
+Evidence in the same parent folder
+- app3 passed 122 with one optional wave example skip. owner1 passed 47
+  with one opt-in native test skip. wheel2 built and installed an isolated
+  ANYstability wheel and passed 7 after the first pip build stalled.
+- live2 used the five routes with the local licensed engine. Displacement
+  at 1000 kg/m3 matched the solved mass. It exported nine native .sim
+  directions, checked stiffness, read the five .owd headings, solved and
+  extracted the selected outputs. fem4 used the ANYfem application reader
+  on both live1 pressure banks and retained both bank IDs. No FE solve.
+- Source workflow only, not scientific qualification or a package release.
+  Start-ANYmarine.cmd selects the matching workspace modules and local API.
+
+## Blank study integration (2026-12-14)
+
+- Astra handled the default route and reset directly because the welcome
+  action, nested panel dialog, export state and delivery share the route contract.
+- Blank study is the default. The five guided starts remain optional.
+  Opening the first GDF preserves manual entries. Clear inputs removes them.
+- Offscreen welcome capture and 28 focused checks passed in
+  C:/ANYworkspaceWork/anymarine-workflow-1214/{blankview,blank1}.

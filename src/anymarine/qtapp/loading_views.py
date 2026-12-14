@@ -33,6 +33,9 @@ class LoadingViews(QWidget):
         pane.document_changed.connect(self._update_title)
         self.title.setStyleSheet("font-size:17px;font-weight:600;color:#16455d")
         bar.addWidget(self.title, 1)
+        self.edit_headings = QPushButton("Edit headings…")
+        self.edit_headings.clicked.connect(pane.open_hydro)
+        bar.addWidget(self.edit_headings)
         back = QPushButton("Return to project")
         back.clicked.connect(window._leave_loading)
         bar.addWidget(back)
@@ -214,8 +217,13 @@ class LoadingViews(QWidget):
         else:
             text += "   ·   "+self.pane.status.text()
         self.detail.setText(text)
+        self.edit_headings.setVisible(waves or rao)
         self.heading.setVisible(waves or rao)
         with QSignalBlocker(self.heading):
+            # Mirror the dialog's headings: presets, or the table headings in batch mode.
+            self.heading.clear()
+            for i in range(self.hydro.heading.count()):
+                self.heading.addItem(self.hydro.heading.itemText(i), self.hydro.heading.itemData(i))
             self.heading.setCurrentIndex(self.hydro.heading.currentIndex())
         self.heading.setEnabled(self.hydro.process is None)
         self.quantity.setVisible(rao)
@@ -245,7 +253,13 @@ class LoadingViews(QWidget):
                    "ballast": ("#078780", .95), "envelope": ("#7196a9", .12),
                    "fixed": ("#8c467c", 1.), "cg": ("#ce372d", 1.)}
         self.parts = {}
-        for i, (kind, name, vertices, faces) in enumerate(loading_parts(study, result)):
+        try:
+            parts = list(loading_parts(study, result))
+        except (ImportError, ValueError) as exc:
+            self.note.setText(f"Loading geometry unavailable. {exc}")
+            self.play.setEnabled(False)
+            return
+        for i, (kind, name, vertices, faces) in enumerate(parts):
             color, alpha = palette[kind]
             edges = None
             if kind in ("hull", "envelope"):
