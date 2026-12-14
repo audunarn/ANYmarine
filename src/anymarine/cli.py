@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from . import orcawave
 from .domain import AnalysisSettings
 from .persistence import ProjectError
 from .services import ApplicationService, ServiceError
@@ -46,6 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"anymarine {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    orcawave.add_parser(sub)
 
     sub.add_parser("stability-info", help="inspect optional analytical stability capabilities")
     stability_example = sub.add_parser("stability-example", help="save analytical box study inputs; no solve")
@@ -1010,6 +1012,7 @@ def _cmd_run_stability(args):
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     handlers = {
+        "orcawave": orcawave.run,
         "stability-info": _cmd_stability_info,
         "stability-example": _cmd_stability_example,
         "run-stability": _cmd_run_stability,

@@ -966,6 +966,7 @@ class MainWindow(QMainWindow):
         save_action.triggered.connect(self._save_project)
         file_menu.addAction(new_action)
         file_menu.addAction(open_action)
+        file_menu.addAction("Open OrcaWave RAOs…", self.open_orcawave_raos)
         examples_menu = QMenu("&Examples", self)
         self._examples_menu = examples_menu
         from ..study_examples import PRIMARY_EXAMPLES
@@ -1606,6 +1607,25 @@ class MainWindow(QMainWindow):
         if fallback_note:
             self._diagnostics.appendPlainText(f'{fallback_note}; showing the older prepared comparison {path.name} instead.')
         self._remember_l01_reference(path)
+        self._show_external_reference(data, path, shown)
+
+    def open_orcawave_raos(self) -> None:
+        from ..orcawave import read_raos
+        from ..reference_comparison import load
+        if not self._confirm_discard():
+            return
+        chosen = self._ask_open_file("Open OrcaWave RAOs", "OrcaWave results or reference (*.owr *.json)")
+        if not chosen:
+            return
+        path = Path(chosen)
+        try:
+            data = load(path) if path.suffix.lower() == ".json" else read_raos(path)
+        except Exception as exc:
+            self._notify_warning("OrcaWave import", str(exc))
+            return
+        self._show_external_reference(data, path, "external RAOs")
+
+    def _show_external_reference(self, data, path, shown) -> None:
         body = data['body']
         mesh = BodyMesh(positions=tuple(tuple(p) for p in body['display_mesh']['positions']),
                         triangles=tuple(tuple(t) for t in body['display_mesh']['triangles']))
@@ -1619,7 +1639,7 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._rao.show_reference(data)
         self._reference_binding = (self._project, data['artifact_hash'])
-        self._land_example('Next: compare OrcaWave and ANYhydro in the RAO graphs (this example opens in RAO mode).', 'rao')
+        self._land_example('Explore displacement RAOs and animate a selected wave in the Reference tab.', 'rao')
         self.setWindowTitle(f"ANYmarine — {data['title']} (reference comparison, unqualified)")
         self.statusBar().showMessage('External reference comparison in RAO mode: one line per program; development, unqualified')
         self._diagnostics.appendPlainText(f'Loaded reference comparison ({shown}) {path} (hash {data["artifact_hash"][:12]}). '
