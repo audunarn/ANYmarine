@@ -155,6 +155,9 @@ def test_hydro_completion_and_cancellation(window, monkeypatch, tmp_path):
     d = pane.hydro
     assert d.estimate and d.inertia_mode.currentIndex() == 0
     assert d.radius_labels[0].text() == "8.583"
+    d._set_table([180])
+    d._table_edited()
+    assert d.run.text() == "Run 1 heading"
     d.inertia_mode.setCurrentIndex(1)
     d.run.click()
     assert d.process is None and "positive" in d.status.text()
@@ -191,8 +194,18 @@ out['mesh_profile']=data['mesh']
     assert "Resolution warning" in d.status.text()
     assert d.grid.cell("heave").series()[0].ys[0] == 5
     original = d.runs[0]
+    window._set_mode("rao")
+    view = window._loading_views
+    assert view.heading.count() == 1 and view.heading.currentData() == 180
+    assert not view.heading.isEnabled()
+    assert view.grid.cell("heave").series()[0].ys[0] == 5
     d.heading.setCurrentIndex(1)
     assert not d.rerun.isEnabled()
+    assert d.response is None and "135" in d.status.text()
+    d.heading.setCurrentIndex(0)
+    assert d.selected == 0 and d.process is None and d.runs == (original,)
+    assert view.grid.cell("heave").series()[0].ys[0] == 5
+    d.heading.setCurrentIndex(1)
     d.history.setCurrentIndex(1)
     assert d.rerun.isEnabled() and d.heading.currentData() == 180
     fixture["backend"] = "different"
@@ -211,7 +224,22 @@ out['mesh_profile']=data['mesh']
     assert not window._loading_views.timer.isActive()
     d.mode.setCurrentIndex(1)
     assert d.grid.cell("roll").series()[0].ys[0] == pytest.approx(53.130102)
+    # Separate solves at non-adjacent angles must use the angle, not the combo index.
+    d.heading.setCurrentIndex(2)
+    fixture["response"] = [[[6, 8]]*6]*len(model.PERIODS)
+    d.run.click()
+    wait()
+    window._set_mode("rao")
+    assert [view.heading.itemData(i) for i in range(view.heading.count())] == [180, 90]
+    assert view.heading.isEnabled() and view.heading.currentIndex() == 1
+    for row, angle, run, amplitude in [(0, 180, 1, 5), (1, 90, 2, 10), (0, 180, 1, 5)]:
+        view.heading.setCurrentIndex(row)
+        assert d.heading.currentData() == angle and d.selected == run
+        assert d.process is None and len(d.runs) == 3
+        assert view.grid.cell("heave").series()[0].ys[0] == amplitude
+    fixture["response"] = [[[3, 4]]*6]*len(model.PERIODS)
     d.mesh.setCurrentIndex(d.mesh.findData("original"))
+    d.heading.setCurrentIndex(2)
     assert d.response is None
     d.mesh.setCurrentIndex(d.mesh.findData("section3"))
     d.heading.setCurrentIndex(1)
@@ -291,7 +319,13 @@ def test_heading_table_batch_run_display_and_all_or_nothing(window, monkeypatch,
     window._loading_views.edit_headings.click()
     d = pane.hydro
     assert d.isVisible() and d.table.isVisible()
-    assert d.table.rowCount() == 5 and not d.batch_on.isChecked() and "headings" not in d.controls()
+    assert window._mode == "hydro" and window._hydro_action.isChecked()
+    assert window._central_stack.currentWidget() is d and not d.isWindow()
+    assert window._vessel_visible() and window._vessel_save.isEnabled()
+    assert d.table.rowCount() == 5 and d.controls()["headings"] == [180, 135, 90, 45, 0]
+    assert d.run.text() == "Run all 5 headings"
+    assert d.directions.isVisible() and "45 wave cases" in d.summary.text()
+    assert d.panels.text() == "Mesh" and d.panels.isVisible()
     script = tmp_path/"fixture.py"
     script.write_text("""import json,sys,pathlib
 p=pathlib.Path(sys.argv[1])
@@ -327,8 +361,28 @@ if data['heading']==cfg.get('wrong'):
     d.inertia_mode.setCurrentIndex(1)
     for control, x in zip(d.radii, (12, 48, 49)):
         control.setValue(x)
+    # Picking a row before Run controls the displayed result, never the solve scope.
+    d.table.setCurrentCell(2, 0)
+    assert d.directions.selected == 90
+    d.run.click()
+    assert d.progress.isVisible() and d.progress.maximum() == 5
+    assert not window._mesh_action.isEnabled() and d.directions.selected == 180
+    wait()
+    assert window._mesh_action.isEnabled() and not d.progress.isVisible()
+    assert d.grid.isVisible() and not d.directions.isVisible()
+    assert len(launched) == 5 and d.selected == 0
+    window._workflow.buttons["rao"].click()
+    window._hydro_action.trigger()
+    assert d.isVisible() and d.selected == 0 and window._mode == "hydro"
+    assert [r["inputs"]["heading"] for r in d.runs[0]["runs"]] == [180, 135, 90, 45, 0]
+    for row in (2, 0, 1, 2, 3, 4, 0):
+        d.table.setCurrentCell(row, 0)
+        assert d.heading.currentIndex() == row and d.selected == 0
+        assert d.response[0, 0] == complex(d.table_headings[row], 1)
+    assert len(launched) == 5
+    launched.clear()
     d.table.item(0, 0).setText("nan")
-    assert d.batch_on.isChecked() and not d.run.isEnabled() and "below 360" in d.status.text()
+    assert not d.run.isEnabled() and "below 360" in d.status.text()
     with pytest.raises(ValueError, match="heading table"):
         pane.save_to(tmp_path/"invalid.anyvessel")
     d.table.item(0, 0).setText("22.5")
@@ -341,14 +395,14 @@ if data['heading']==cfg.get('wrong'):
     assert d.process is not None and not d.table.isEnabled() and not d.add_heading.isEnabled()
     wait()
     assert launched[0] != launched[1] and len(launched) == 5
-    assert len(d.runs) == 1 and d.runs[0]["headings"] == [22.5, 135, 90, 45, 0]
-    assert "heading" not in d.runs[0]["inputs"] and d.selected == 0
+    assert len(d.runs) == 2 and d.runs[1]["headings"] == [22.5, 135, 90, 45, 0]
+    assert "heading" not in d.runs[1]["inputs"] and d.selected == 1
     first = d.response.copy()
     assert d.grid.cell("heave").series()[0].ys[0] == pytest.approx(np.hypot(22.5, 1))
     # Every calculated heading is displayed without a rerun or invalidation.
     d.table.setCurrentCell(2, 0)
     assert d.heading.currentData() == 90
-    assert d.selected == 0 and len(d.runs) == 1 and not np.array_equal(d.response, first)
+    assert d.selected == 1 and len(d.runs) == 2 and not np.array_equal(d.response, first)
     assert d.grid.cell("heave").series()[0].ys[0] == pytest.approx(np.hypot(90, 1))
     assert d.controls()["headings"] == [22.5, 135, 90, 45, 0] and d.controls()["heading"] == 90
     window._set_mode("waves")
@@ -356,7 +410,7 @@ if data['heading']==cfg.get('wrong'):
     assert [view.heading.itemData(i) for i in range(view.heading.count())] == [22.5, 135, 90, 45, 0]
     view.heading.setCurrentIndex(view.heading.findData(22.5))
     assert d.table.currentRow() == 0 and len(launched) == 5
-    assert d.selected == 0 and d.heading.currentData() == 22.5 and d.response is not None
+    assert d.selected == 1 and d.heading.currentData() == 22.5 and d.response is not None
     assert view.motion is not None
     window._leave_loading()
     # A failed, wrong or cancelled heading keeps no partial result.
@@ -371,12 +425,11 @@ if data['heading']==cfg.get('wrong'):
     d.stop.click()
     wait()
     assert d.response is None and len(d.runs) == count and d.status.text() == "Cancelled"
-    # Single-heading mode and its presets are untouched.
-    d.batch_on.setChecked(False)
-    assert [d.heading.itemData(i) for i in range(d.heading.count())] == [180, 135, 90, 45, 0]
-    assert "headings" not in d.controls()
     d.history.setCurrentIndex(1)
-    assert d.batch_on.isChecked() and d.selected == 0 and d.response is not None
+    assert d.selected == 0 and d.response is not None and d.table.rowCount() == 5
+    assert d.controls()["headings"] == [180, 135, 90, 45, 0]
+    d.history.setCurrentIndex(2)
+    assert d.selected == 1 and d.controls()["headings"][0] == 22.5
     d.presets.activated.emit(2)
     assert d.table.rowCount() == 8 and d.response is None
     d.close()
@@ -533,7 +586,7 @@ def test_new_study_navigation_and_replacement(window, tmp_path, monkeypatch):
     flow.next.click()
     assert pane.hydro.isVisible() and pane.hydro.process is None
     assert not pane.hydro.animate.isEnabled()
-    pane.hydro.close()
+    assert window._central_stack.currentWidget() is pane.hydro and not pane.hydro.isWindow()
     flow.buttons["waves"].click()
     assert "Waves only" in flow.hint.text()
     pane.case.setCurrentIndex(1)
@@ -582,24 +635,27 @@ def test_panel_manager_custom_recipe_roundtrip(window, monkeypatch, tmp_path, to
     pytest.importorskip("anymesher.marine_panels")
     pytest.importorskip("anyfileio.panel_mesh")
     pytest.importorskip("anyhydro")
-    from anymarine.qtapp.panel_model import MeshDialog
     window._examples_menu.actions()[0].trigger()
     pane = window._stability_host.bulker
-    d = pane.hydro_dialog()
+    d = pane.hydro_workspace()
     d._set_mesh_profile("original")
     d._set_table([180, 22.5])
     d._table_edited()
 
-    def preview(dialog):
-        assert dialog.headings == (180, 22.5)
-        dialog.topology.setCurrentIndex(dialog.topology.findData(topology))
-        dialog.spins[2].setValue(8)
-        assert dialog.remesh()
-        dialog.accept()
-        return dialog.result()
-
-    monkeypatch.setattr(MeshDialog, "exec", preview)
-    window._workflow.panels.click()
+    mesh = window._mesh_action
+    assert mesh.text() == "Mesh" and mesh in window._mode_bar.actions()
+    mesh.trigger()
+    page = window._mesh_host.widget()
+    assert page.headings == (180, 22.5)
+    page.topology.setCurrentIndex(page.topology.findData(topology))
+    page.spins[2].setValue(8)
+    assert page.remesh()
+    window._hydro_action.trigger()
+    assert d.mesh.currentData() == "original"
+    d.panels.click()
+    assert window._mesh_host.widget() is page and page.isVisible()
+    page.apply_button.click()
+    assert not page.apply_button.isEnabled() and window._mode == "mesh"
     assert d.mesh.currentData() == prefix+"-5-22-8-4-0"
     path = tmp_path / "panels.anyvessel"
     pane.save_to(path)
@@ -608,3 +664,107 @@ def test_panel_manager_custom_recipe_roundtrip(window, monkeypatch, tmp_path, to
     assert pane.open_from(path)
     assert pane.hydro.controls()["mesh"] == prefix+"-5-22-8-4-0"
     assert pane.hydro.controls()["headings"] == [180, 22.5]
+
+
+def test_hydro_workspace_reopens_all_saved_headings(window, tmp_path):
+    from test_vessel_file import _batch_state, _save_batch
+
+    window.open_training_bulker()
+    pane = window._stability_host.bulker
+    study, pose, settings, run = _batch_state(window._service, (180, 22.5, 90, 45, 0))
+    path, _ = _save_batch(tmp_path, window._service, run, study, pose, settings)
+    assert pane.open_from(path)
+    window._hydro_action.trigger()
+    page = pane.hydro
+    assert page.isVisible() and page.heading.currentData() == 22.5
+    assert page.grid.isVisible() and page.table.rowCount() == 5
+    for row, heading in enumerate(settings["headings"]):
+        page.table.setCurrentCell(row, 0)
+        assert page.heading.currentData() == heading and page.selected == 0
+        assert page.process is None and page.response is not None
+    copy = tmp_path / "reopened.anyvessel"
+    pane.save_to(copy)
+    assert pane.open_from(copy)
+    assert page.heading.currentData() == 0 and list(page.batch) == settings["headings"]
+    assert page.runs == (run,)
+
+
+def test_first_mesh_click_shows_hull_before_equilibrium(window, monkeypatch):
+
+    window._examples_menu.actions()[0].trigger()
+    pane = window._stability_host.bulker
+    assert pane.result is None
+    calls = []
+
+    def refuse():
+        calls.append("equilibrium")
+        pane.status.setText("No balanced condition")
+        return False
+
+    monkeypatch.setattr(pane, "ensure_equilibrium", refuse)
+    window._mode_bar.widgetForAction(window._mesh_action).click()
+    page = window._mesh_host.widget()
+    assert window._mode == "mesh" and window._mesh_action.isChecked()
+    assert window._central_stack.currentWidget() is window._mesh_host
+    assert page.isVisible() and page.window() is window and QApplication.activeModalWidget() is None
+    assert not calls and page.view.hull_geometry is not None and page.body is None
+    assert not page.view.arrays and not page.view.gdf_button.isEnabled()
+    assert not page.apply_button.isEnabled() and not page.orcawave.isEnabled()
+    assert page.remesh_button.isEnabled() and page.remesh_button.text() == "Generate mesh"
+    page.remesh_button.click()
+    assert "No balanced condition" in page.message.text()
+    assert page.view.hull_geometry is not None and not page.apply_button.isEnabled()
+    assert calls == ["equilibrium"] and pane.result is None
+    pane.case.setCurrentIndex(1)
+    other = window._mesh_host.widget()
+    assert other is not page and other.study is pane.study and other.study.case == "grain"
+
+
+def test_generate_default_mesh_reset_and_apply(window):
+    window._examples_menu.actions()[0].trigger()
+    pane = window._stability_host.bulker
+    hydro = pane.hydro_workspace()
+    hydro._set_mesh_profile("original")
+    window._workflow.buttons["mesh"].click()
+    page = window._mesh_host.widget()
+    assert page.body is None and page.remesh()
+    assert page.view.hull_geometry is None and page.apply_button.isEnabled()
+    assert page.view.stats["hull"]["panels"] == 448
+    page.reset_button.click()
+    assert page.view.hull_geometry is not None and page.body is None
+    assert not page.apply_button.isEnabled() and not page.view.data_button.isEnabled()
+    assert page.remesh()
+    page.apply_button.click()
+    assert hydro.preview[:3] == (pane.study, pane.result, "original")
+    assert pane.result is not None and hydro.process is None
+    page.preset.setCurrentIndex(page.preset.findData("size"))
+    assert page.size_controls.isVisible() and QApplication.activeModalWidget() is None
+    page.size_button.click()
+    assert not page.size_controls.isVisible()
+    window._workflow.buttons["hydro"].click()
+    assert hydro.isVisible() and window._mode == "hydro"
+
+
+def test_project_mesh_is_embedded_and_rechecks_edit_permission(window, monkeypatch):
+    from anymarine.domain import Body, BodyMesh, ProjectModel
+
+    def triangle(z):
+        return BodyMesh([(0, 0, z), (0, 1, z), (1, 0, z)], [(0, 1, 2)])
+
+    body = Body("demo", "Demo", (0, 0, 0), 5., triangle(-1), hydro_lid=triangle(0))
+    project = ProjectModel("Panels", (body,))
+    window._set_project(project)
+    window._mesh_action.trigger()
+    page = window._mesh_host.widget()
+    assert page.window() is window and page.isVisible() and not window._vessel_visible()
+    page.refine.click()
+    assert page.candidate and window._project is project
+    with monkeypatch.context() as locked:
+        locked.setattr(window, "_mesh_locked", lambda: True)
+        page.apply.click()
+        assert window._project is project and "busy" in page.message.text()
+    page.apply.click()
+    assert len(window._project.bodies[0].mesh.triangles) == 4
+    assert window._dirty and not page.apply.isEnabled()
+    window._mode_actions["model"].trigger()
+    assert not page.isVisible()

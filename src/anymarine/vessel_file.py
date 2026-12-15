@@ -14,17 +14,22 @@ from .bulker_rao import (DOFS, MAX_HEADINGS, PERIODS, automatic_inertia, body_fr
 FORMAT = "anymarine.training-bulker.v1"
 MAX_BYTES = 32 * 1024 * 1024
 CASES = ("ore", "grain")
+DEFAULT_HEADINGS = (180, 135, 90, 45, 0)
 
 
 def settings():
     return dict(mesh="section3", heading=180, auto=True, radii=[0., 0., 0.], phase=False)
 
 
+def table_settings():
+    return dict(settings(), headings=list(DEFAULT_HEADINGS))
+
+
 @dataclass
 class Condition:
     study: object
     result: object = None
-    controls: dict = field(default_factory=settings)
+    controls: dict = field(default_factory=table_settings)
     runs: tuple = ()
     selected: int = -1
 

@@ -773,6 +773,21 @@ class MainWindow(QMainWindow):
             group.addAction(action)
             bar.addAction(action)
             self._mode_actions[name] = action
+        self._mesh_action = QAction(icon("mesh"), "Mesh", self)
+        self._mesh_host = None
+        self._mesh_vessel = False
+        self._mesh_action.setCheckable(True)
+        group.addAction(self._mesh_action)
+        self._mesh_action.setToolTip("Inspect, remesh or export the current panel model")
+        self._mesh_action.triggered.connect(self._manage_panels)
+        bar.insertAction(self._mode_actions["waves"], self._mesh_action)
+        self._hydro_action = QAction(icon("hydro"), "Hydro", self)
+        self._hydro_action.setCheckable(True)
+        self._hydro_action.setToolTip("Set up hydrodynamics and run all headings")
+        self._hydro_action.triggered.connect(lambda: self._set_mode("hydro"))
+        self._hydro_action.setVisible(False)
+        group.addAction(self._hydro_action)
+        bar.insertAction(self._mode_actions["rao"], self._hydro_action)
         self._mode_bar = bar
         mode_menu = QMenu('Mode', self)
         for action in self._mode_actions.values():
@@ -793,10 +808,12 @@ class MainWindow(QMainWindow):
         Each mode keeps its own panel width; every mode starts at the same default width.
         """
         previous = self._mode
-        focused = {'stability', 'scripts'}
+        focused = {'stability', 'scripts', 'hydro', 'mesh'}
         chrome = tuple(widget for widget in (getattr(self, '_navigator_dock', None),
                        getattr(self, '_jobs_dock', None), getattr(self, '_toolbar', None)) if widget is not None)
-        linked = self._loading_active and mode in ('model', 'waves', 'rao')
+        linked = self._loading_active and mode in ('model', 'waves', 'rao', 'hydro')
+        if mode == "mesh":
+            linked = self._mesh_vessel
         if linked or mode == 'stability':
             self.statusBar().clearMessage()
         in_view = self._loading_views is not None and self._loading_views.mode is not None
@@ -819,7 +836,11 @@ class MainWindow(QMainWindow):
             label = 'Run RAO' if mode == 'rao' else 'Run linear development job'
             self._toolbar_run.setText(label)
             self._toolbar_run.setToolTip(label)
-        self._mode_actions[mode].setChecked(True)
+        self._select_mode_action()
+        if mode == "mesh":
+            self._central_stack.setCurrentWidget(self._mesh_host)
+            self._context_dock.hide()
+            return
         if mode == 'scripts':
             if self._scripts_host is None:
                 from .scripts import ScriptsHost
@@ -838,6 +859,13 @@ class MainWindow(QMainWindow):
                 self._central_stack.addWidget(self._stability_host)
             self._loading_tab_changed()
             self._central_stack.setCurrentWidget(self._stability_host)
+            self._context_dock.hide()
+            return
+        if mode == "hydro":
+            page = self._stability_host.bulker.hydro_workspace()
+            if self._central_stack.indexOf(page) < 0:
+                self._central_stack.addWidget(page)
+            self._central_stack.setCurrentWidget(page)
             self._context_dock.hide()
             return
         if linked:
@@ -1790,7 +1818,7 @@ class MainWindow(QMainWindow):
         )
 
     def _set_project(self, project: ProjectModel) -> None:
-        if self._loading_active:
+        if self._loading_active or self._mode == "mesh":
             self._leave_loading()
         self._waves.reset()
         self._l01_rao_inputs = None
@@ -2569,6 +2597,9 @@ class MainWindow(QMainWindow):
         )
 
     def _run_workspace_job(self) -> None:
+        if self._mode == "hydro":
+            self._stability_host.bulker.hydro_workspace().run.click()
+            return
         if self._loading_views is not None and self._loading_views.mode is not None:
             self._loading_views.pane.open_hydro()
             return
@@ -3302,6 +3333,10 @@ class MainWindow(QMainWindow):
             self._workflow.setVisible(active)
             if active:
                 self._workflow.refresh()
+        if hasattr(self, "_hydro_action"):
+            self._hydro_action.setVisible(active)
+            if not active:
+                self._mesh_action.setEnabled(True)
         self._vessel_save.setEnabled(active)
         self._vessel_as.setEnabled(active)
         for name, action, keys in (("open", self._vessel_open, "Ctrl+O"),
@@ -3309,37 +3344,63 @@ class MainWindow(QMainWindow):
             self._actions[name].setShortcut("" if active else keys)
             action.setShortcut(keys if active else "")
 
+    def _select_mode_action(self):
+        actions = {"mesh": self._mesh_action, "hydro": self._hydro_action}
+        action = actions.get(self._mode) or self._mode_actions[self._mode]
+        action.setChecked(True)
+
+    def _mesh_locked(self):
+        return bool(self._reference_binding or self._l01_rao_inputs is not None
+                    or self._job_manager.active_jobs() or self._rao.busy)
+
+    def _apply_project_mesh(self, page):
+        if (self._mesh_locked() or page.original is not self._project or page.candidate is None
+                or self._mesh_host.widget() is not page):
+            page.message.setText("Project changed or busy. Reopen Mesh before applying.")
+            return
+        self._mark_edited(page.candidate)
+        page.mark_applied()
+
     def _manage_panels(self):
-        if self._vessel_visible():
-            self._stability_host.bulker.hydro_dialog().open_mesh()
-            return
-        project = self._project
-        if project is None or not project.bodies:
-            self.statusBar().showMessage("Open a project with bodies to view its panels.")
-            return
-
-        def locked():
-            return bool(self._reference_binding or self._l01_rao_inputs is not None
-                        or self._job_manager.active_jobs() or self._rao.busy)
-
+        vessel = self._vessel_visible()
+        current = self._mesh_host.widget() if self._mesh_host is not None else None
         try:
-            from .panel_model import ProjectMeshDialog
-            dialog = ProjectMeshDialog(project, self, read_only=locked())
+            if vessel:
+                hydro = self._stability_host.bulker.hydro_workspace()
+                if hydro.process is not None:
+                    raise ValueError("Finish or cancel Hydro before editing the mesh.")
+                page = hydro.mesh_workspace(current)
+            else:
+                if self._project is None or not self._project.bodies:
+                    raise ValueError("Open a project with bodies to view its panels.")
+                from .panel_model import ProjectMeshWorkspace
+                locked = self._mesh_locked()
+                if (isinstance(current, ProjectMeshWorkspace) and current.original is self._project
+                        and current.read_only == locked):
+                    page = current
+                else:
+                    page = ProjectMeshWorkspace(self._project, read_only=locked)
+                    page.apply_requested.connect(lambda: self._apply_project_mesh(page))
         except (ImportError, ValueError, RuntimeError) as exc:
-            QMessageBox.warning(self, "Panels unavailable", str(exc))
+            if self._mode == "mesh":
+                self._set_mode("stability" if vessel else "model")
+            self._select_mode_action()
+            self.statusBar().showMessage(f"Mesh unavailable. {exc}")
             return
-        try:
-            if dialog.exec() and dialog.candidate is not None:
-                if locked() or project is not self._project:
-                    QMessageBox.warning(self, "Panels", "Project changed. Reopen the panel manager.")
-                    return
-                self._mark_edited(dialog.candidate)
-        finally:
-            dialog.deleteLater()
+        if self._mesh_host is None:
+            self._mesh_host = self._scroll_dock_content(page)
+            self._central_stack.addWidget(self._mesh_host)
+        elif current is not page:
+            self._mesh_host.takeWidget().deleteLater()
+            self._mesh_host.setWidget(page)
+        self._mesh_vessel = vessel
+        self._set_mode("mesh")
 
     def _vessel_visible(self):
         host = self._stability_host
-        return ((self._mode == 'stability' and host is not None and host.bulker is not None
+        if self._mode == "mesh":
+            return self._mesh_vessel
+        return ((self._mode in ('stability', 'hydro') and host is not None and host.bulker is not None
                  and host.tabs.currentWidget() is host.bulker)
                 or (self._loading_views is not None and self._loading_views.mode is not None))
 

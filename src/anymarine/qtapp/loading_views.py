@@ -9,14 +9,14 @@ from any3dview.qt import QtViewerHostAdapter
 from ..bulker_rao import DOFS, PERIODS, body_frame
 from ..bulker_scene import loading_parts, motion_frame, water_grid
 from .rao_panel import RaoGrid
-from .mesh_outline import coplanar_outline_groups
+from .mesh_outline import coplanar_outline_groups, prism_edges
 
 
 class LoadingViews(QWidget):
     def __init__(self, pane, window):
         super().__init__(window)
         self.pane = pane
-        self.hydro = pane.hydro_dialog()
+        self.hydro = pane.hydro_workspace()
         self.mode = None
         self.surface = None
         self.timer = QTimer(self)
@@ -47,7 +47,7 @@ class LoadingViews(QWidget):
         self.heading = QComboBox()
         for i in range(self.hydro.heading.count()):
             self.heading.addItem(self.hydro.heading.itemText(i), self.hydro.heading.itemData(i))
-        self.heading.currentIndexChanged.connect(self.hydro.heading.setCurrentIndex)
+        self.heading.currentIndexChanged.connect(self._select_direction)
         self.period = QComboBox()
         for t in PERIODS:
             self.period.addItem(f"{t} s", t)
@@ -194,6 +194,12 @@ class LoadingViews(QWidget):
                 self.surface.set_visible(True)
             self.viewer.redraw()
 
+    def _select_direction(self, index):
+        if index >= 0:
+            target = self.hydro.heading.findData(self.heading.itemData(index))
+            if target >= 0:
+                self.hydro.heading.setCurrentIndex(target)
+
     def _curves(self):
         self.hydro.draw_grid(self.grid, self.quantity.currentIndex() == 1)
 
@@ -220,12 +226,16 @@ class LoadingViews(QWidget):
         self.edit_headings.setVisible(waves or rao)
         self.heading.setVisible(waves or rao)
         with QSignalBlocker(self.heading):
-            # Mirror the dialog's headings: presets, or the table headings in batch mode.
+            available = self.hydro.calculated_headings()
             self.heading.clear()
             for i in range(self.hydro.heading.count()):
-                self.heading.addItem(self.hydro.heading.itemText(i), self.hydro.heading.itemData(i))
-            self.heading.setCurrentIndex(self.hydro.heading.currentIndex())
-        self.heading.setEnabled(self.hydro.process is None)
+                value = self.hydro.heading.itemData(i)
+                if available is None or value in available:
+                    self.heading.addItem(self.hydro.heading.itemText(i), value)
+            self.heading.setCurrentIndex(self.heading.findData(self.hydro.heading.currentData()))
+        self.heading.setEnabled(self.hydro.process is None and self.heading.count() > 1)
+        self.heading.setToolTip("Calculated headings only. Use Edit headings to run more directions."
+                                if available is not None else "Wave heading")
         self.quantity.setVisible(rao)
         solved = result is not None and self.hydro.response is not None
         self.period.setVisible(waves or (rao and solved))
@@ -240,7 +250,7 @@ class LoadingViews(QWidget):
         self.stack.setCurrentWidget(self.grid if rao else self.viewer)
         if rao:
             self.note.setText(self.hydro.mesh.currentText()+"   ·   "+self.hydro.status.text()+
-                              ("   Open Hydro & RAO to calculate." if self.hydro.response is None
+                              ("   Open Hydro to calculate." if self.hydro.response is None
                                and self.hydro.process is None else ""))
             return
         self._scene(s, result, waves)
@@ -261,12 +271,7 @@ class LoadingViews(QWidget):
             return
         for i, (kind, name, vertices, faces) in enumerate(parts):
             color, alpha = palette[kind]
-            edges = None
-            if kind in ("hull", "envelope"):
-                n = len(vertices)//2
-                ids = np.arange(n, dtype=np.uint32)
-                ring = np.column_stack((ids, np.roll(ids, -1)))
-                edges = np.vstack((ring, ring+n, np.column_stack((ids, ids+n))))
+            edges = prism_edges(vertices) if kind in ("hull", "envelope") else None
             self.parts[kind, name] = self.viewer.add_mesh_arrays(
                 MeshArrays(positions=vertices, triangles=faces, lines=edges), color=color,
                 line_color="#183e56" if kind == "hull" else "#6e8794",
@@ -289,7 +294,7 @@ class LoadingViews(QWidget):
                                       "True scale   ·   "+self.hydro.status.text())
                 else:
                     self.note.setText("Incident wave only   ·   "
-                                      "Run Hydro & RAO for this heading to animate the vessel.")
+                                      "Run Hydro for this heading to animate the vessel.")
                 self._play(False)
             self.surface = self.viewer.add_mesh_arrays(
                 MeshArrays(positions=self.points, triangles=faces, node_scalars=self.points[:,2].copy()),

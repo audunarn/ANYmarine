@@ -9,6 +9,14 @@ from __future__ import annotations
 import numpy as np
 
 
+def prism_edges(vertices):
+    """Draw the two perimeter rings and uprights of a loading-view prism."""
+    n = len(vertices)//2
+    ids = np.arange(n, dtype=np.uint32)
+    ring = np.column_stack((ids, np.roll(ids, -1)))
+    return np.vstack((ring, ring+n, np.column_stack((ids, ids+n))))
+
+
 def _components(count: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Connected-component labels of an undirected graph on ``count`` nodes."""
     try:

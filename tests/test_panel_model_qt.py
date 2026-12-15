@@ -1,4 +1,4 @@
-"""PanelView and MeshDialog on the software backend. Geometry builders are faked, no solver runs."""
+"""PanelView and MeshWorkspace on the software backend. Geometry builders are faked, no solver runs."""
 import json
 import os
 from types import SimpleNamespace
@@ -16,7 +16,7 @@ pytest.importorskip("any3dview")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from anymarine import bulker_rao  # noqa: E402
-from anymarine.qtapp.panel_model import MeshDialog, PanelView  # noqa: E402
+from anymarine.qtapp.panel_model import MeshWorkspace, PanelView  # noqa: E402
 
 
 class Mesh:
@@ -94,7 +94,7 @@ def test_bad_mesh_keeps_previous_view(app):
         view.set_mesh(None)
 
 
-# --- remesh dialog with fake bulker builders -----------------------------------
+# --- remesh workspace with fake bulker builders -----------------------------------
 def fake_key(e, m, a, v, g):
     return f"{'g' if g else 'u'}-{e}-{m}-{a}-{v}"
 
@@ -141,72 +141,71 @@ def fake_bulker(monkeypatch):
     return built
 
 
-def test_dialog_stages_builds_and_applies_only_matching_preview(app, fake_bulker):
-    dialog = MeshDialog(object(), object(), "original", backend="software")
-    assert dialog.profile == "original" and dialog.view.stats["hull"]["panels"] > 0
-    assert not dialog.remesh_button.isEnabled() and not dialog.apply_button.isEnabled()
-    original = dialog.body
-    dialog.spins[2].setValue(9)  # beam strips
-    assert dialog.preset.currentData() is None and dialog.remesh_button.isEnabled()
-    assert not dialog.apply_button.isEnabled() and "not meshed" in dialog.message.text()
-    dialog.accept()
-    assert not dialog.result()
-    assert dialog.profile == "original" and dialog.body is original
-    assert dialog.remesh()
-    assert dialog.profile == "u-5-22-9-4" and dialog.apply_button.isEnabled()
-    assert "Change +" in dialog.comparison.text()
-    dialog.spins[3].setValue(5)  # edit after meshing makes the preview stale
-    assert not dialog.apply_button.isEnabled()
-    dialog.spins[3].setValue(4)
-    assert dialog.apply_button.isEnabled()
+def test_workspace_stages_builds_and_applies_only_matching_preview(app, fake_bulker):
+    page = MeshWorkspace(object(), object(), "original", backend="software")
+    assert page.profile == "original" and page.view.stats["hull"]["panels"] > 0
+    assert not page.remesh_button.isEnabled() and not page.apply_button.isEnabled()
+    original = page.body
+    page.spins[2].setValue(9)  # beam strips
+    assert page.preset.currentData() is None and page.remesh_button.isEnabled()
+    assert not page.apply_button.isEnabled() and "not meshed" in page.message.text()
     applied = []
-    dialog.applied.connect(applied.append)
-    dialog.apply_button.click()
-    assert dialog.result() and applied == ["u-5-22-9-4"]
-    assert dialog.body.mesh.mesh_hash == "hull-u-5-22-9-4"
+    page.apply_requested.connect(lambda: applied.append(page.profile))
+    page.apply_button.click()
+    assert not applied
+    assert page.profile == "original" and page.body is original
+    assert page.remesh()
+    assert page.profile == "u-5-22-9-4" and page.apply_button.isEnabled()
+    assert "Change +" in page.comparison.text()
+    page.spins[3].setValue(5)  # edit after meshing makes the preview stale
+    assert not page.apply_button.isEnabled()
+    page.spins[3].setValue(4)
+    assert page.apply_button.isEnabled()
+    page.apply_button.click()
+    assert applied == ["u-5-22-9-4"]
+    assert page.body.mesh.mesh_hash == "hull-u-5-22-9-4"
 
 
-def test_dialog_presets_reset_and_invalid_recipes(app, fake_bulker):
-    dialog = MeshDialog(object(), object(), "original", backend="software")
-    dialog.preset.setCurrentIndex(dialog.preset.findData("graded1"))
-    assert [s.value() for s in dialog.spins] == [5, 22, 8, 6] and dialog.spacing.currentData()
-    assert dialog.remesh() and dialog.profile == "graded1"
-    dialog.reset()
-    assert dialog.profile == "original" and not dialog.spacing.currentData()
-    assert [s.value() for s in dialog.spins] == [5, 22, 6, 4]
-    for spin in dialog.spins:
+def test_workspace_presets_reset_and_invalid_recipes(app, fake_bulker):
+    page = MeshWorkspace(object(), object(), "original", backend="software")
+    page.preset.setCurrentIndex(page.preset.findData("graded1"))
+    assert [s.value() for s in page.spins] == [5, 22, 8, 6] and page.spacing.currentData()
+    assert page.remesh() and page.profile == "graded1"
+    page.reset()
+    assert page.profile == "original" and not page.spacing.currentData()
+    assert [s.value() for s in page.spins] == [5, 22, 6, 4]
+    for spin in page.spins:
         spin.setValue(256)
-    assert not dialog.remesh_button.isEnabled() and not dialog.apply_button.isEnabled()
-    assert "exceed" in dialog.message.text() and not dialog.remesh()
-    assert dialog.profile == "original"
-    dialog.reject()
-    assert not dialog.result()
+    assert not page.remesh_button.isEnabled() and not page.apply_button.isEnabled()
+    assert "exceed" in page.message.text() and not page.remesh()
+    assert page.profile == "original"
+    assert not page.apply_button.isEnabled()
 
 
-def test_dialog_refusal_keeps_last_good_preview(app, fake_bulker, monkeypatch):
-    dialog = MeshDialog(object(), object(), "original", backend="software")
+def test_workspace_refusal_keeps_last_good_preview(app, fake_bulker, monkeypatch):
+    page = MeshWorkspace(object(), object(), "original", backend="software")
     good = bulker_rao.panel_body
     monkeypatch.setattr(bulker_rao, "panel_body",
                         lambda *a: (_ for _ in ()).throw(ValueError("Mesh does not balance")))
-    dialog.spins[1].setValue(30)
-    assert not dialog.remesh()
-    assert "does not balance" in dialog.message.text() and not dialog.apply_button.isEnabled()
-    assert dialog.profile == "original"
+    page.spins[1].setValue(30)
+    assert not page.remesh()
+    assert "does not balance" in page.message.text() and not page.apply_button.isEnabled()
+    assert page.profile == "original"
     monkeypatch.setattr(bulker_rao, "panel_body", good)
-    assert dialog.remesh() and dialog.apply_button.isEnabled()
+    assert page.remesh() and page.apply_button.isEnabled()
 
 
 def test_project_preview_and_binding_guard(app):
     pytest.importorskip("anyhydro")
     from anymarine.domain import Body, BodyMesh, ProjectModel
-    from anymarine.qtapp.panel_model import ProjectMeshDialog
+    from anymarine.qtapp.panel_model import ProjectMeshWorkspace
 
     def triangle(z):
         return BodyMesh([(0, 0, z), (0, 1, z), (1, 0, z)], [(0, 1, 2)])
 
     body = Body("demo", "Demo", (0, 0, 0), 5., triangle(-1), hydro_lid=triangle(0))
     project = ProjectModel("Panels", (body,))
-    d = ProjectMeshDialog(project)
+    d = ProjectMeshWorkspace(project)
     d.refine.click()
     assert d.candidate is not None, d.message.text()
     changed = d.candidate.bodies[0]
@@ -214,7 +213,7 @@ def test_project_preview_and_binding_guard(app):
     assert len(body.mesh.triangles) == 1
     d.reset.click()
     assert d.candidate is None and not d.apply.isEnabled()
-    d.reject()
-    bound = ProjectMeshDialog(project.with_edits(bodies=(body.with_edits(hydro_sidecar="data.json"),)))
+    d.close()
+    bound = ProjectMeshWorkspace(project.with_edits(bodies=(body.with_edits(hydro_sidecar="data.json"),)))
     assert not bound.refine.isEnabled() and not bound.apply.isEnabled()
-    bound.reject()
+    bound.close()

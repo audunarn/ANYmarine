@@ -8,8 +8,8 @@ inputs and never executes a solver. Jobs > Study run modes reports input readine
 and opens existing public job routes; provider admission still applies.
 
 1. **Training BULKER** opens the editable iron ore and grain conditions.
-   Open [**Panels…**](PANEL_MODEL.md) to inspect the equilibrium hull and lid,
-   choose quad-first or triangle panels, size the grid and export to OrcaWave.
+   Choose [**Mesh**](PANEL_MODEL.md) on the left toolbar to see the full hull,
+   choose quad-first or triangle panels, generate the mesh and export to OrcaWave.
    Choose **Hydro** to edit the propagation headings and run the whole table.
    Select a completed row to see its six RAO plots. **Edit headings…** in
    RAOs or Motion opens the same table. See [multi-heading runs](STABILITY.md#several-headings-in-one-run).
