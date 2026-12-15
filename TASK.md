@@ -9402,3 +9402,50 @@ Evidence in the same parent folder
   Opening the first GDF preserves manual entries. Clear inputs removes them.
 - Offscreen welcome capture and 28 focused checks passed in
   C:/ANYworkspaceWork/anymarine-workflow-1214/{blankview,blank1}.
+
+## Hydro heading selection (2026-12-15)
+
+- Astra handled this focused fix directly because the dialog and linked views
+  share live Qt selection signals and the vessel's active run index.
+- Limit result browsing to solved directions with matching inputs. Keep
+  unsolved directions available for setup and wave preview. Selecting a
+  matching single heading restores the newest retained run without solving.
+
+## Integrated Hydro workspace (2026-12-15)
+
+- Astra kept the UI changes with the heading fix because the active run,
+  navigation lifecycle, validation and legacy file handling share the same
+  Qt controller. No changes to solver methods or numerical limits.
+- Mesh opens the panel manager from the left toolbar. Hydro is a central
+  workspace with a direction preview, progress and results. Every table
+  row runs. Only complete validated sets enter history.
+- The application regression uses fixture children and a synthetic saved
+  vessel. These checks cover UI and persistence, not solver qualification.
+- Tests and captures in C:/ANYworkspaceWork/anymarine-workflow-1214.
+  hydropage3 passed 137 checks with one example skipped. hydroview5 shows
+  the setup at 1024x720 and 1280x840. Earlier failure logs retained.
+
+## First Mesh click (2026-12-15)
+
+- Astra handled the viewer entry and deferred equilibrium directly to preserve
+  the active Hydro workspace, study identity checks and staged recipe behavior.
+- Reproduced the missing ANYfileIO panel writer in the project venv. Loading
+  a hull no longer imports that writer or requires an equilibrium calculation.
+  Geometry and display tessellation reuse the existing loading view owners.
+- C:/ANYworkspaceWork/anymarine-workflow-1214/meshbefore reproduces the issue.
+  meshafter2 shows the full hull then 4,736 panels in the same environment.
+  meshchecks1 passed 36 tests including refusal, reset and default Apply.
+
+## Embedded Mesh and Hydro delivery (2026-12-15)
+
+- Astra handled the conversion directly because Mesh and Hydro share main
+  window mode ownership, retained run identity, staged edits and apply guards.
+- Both vessel and project mesh editors are central widgets. Vessel edits
+  survive compatible navigation. Changes of condition refresh the page.
+  Project refinements recheck the active project and job locks at Apply.
+- Preview generation uses the existing geometry, meshing and stability
+  owners. Export settings and file choosers are independent of navigation.
+- C:/ANYworkspaceWork/anymarine-workflow-1214/inlinefull1 recorded 180
+  passes and one unavailable wave example. inlineview3 shows both page
+  states at 1024x720 and 1280x840 using the project environment. The
+  4,736-panel preview was applied and retained on return from Hydro.

@@ -3,7 +3,15 @@ from anymesher.panel_inspection import (
     boundary_edges, content_hash, inspection_record, normal_needles, panel_arrays,
     panel_details, panel_geometry, quality, triangulate,
 )
-from anyfileio.panel_mesh import FORMAT, write_new
+
+
+def __getattr__(name):
+    """Keep the export API available without requiring file writers to view panels."""
+    if name in ("FORMAT", "write_new"):
+        from anyfileio import panel_mesh
+        return getattr(panel_mesh, name)
+    raise AttributeError(name)
+
 
 __all__ = ["boundary_edges", "normal_needles", "panel_arrays", "panel_details",
            "panel_geometry", "quality", "triangulate", "FORMAT", "write_new",

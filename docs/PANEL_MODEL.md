@@ -1,21 +1,28 @@
 # Panel model viewer and BULKER mesh editor
 
-Open **File → Examples → Training BULKER → Panels…**. The same manager
-opens from **Hydro → Panels…** and **Jobs → Manage panels…**. The preview
-uses the active equilibrium. It shows the solver hull and numerical lid
-separately from the equivalent volumes shown in the loading view.
+Open **File → Examples → Training BULKER**, then choose **Mesh** on the left toolbar. The same manager
+opens from **Hydro → Mesh** and **Jobs → Manage panels…**.
+
+Before equilibrium is calculated, the viewer shows the full unmeshed hull
+in vessel coordinates. Rotate it or change the view without running a study.
+**Generate mesh** calculates equilibrium and builds the submerged hull and
+numerical lid. **By size** also needs equilibrium to compute the strip counts.
+If generation fails, the hull stays visible. Panel inspection and export
+become available after a successful build.
 
 1. Choose **Quad first** to retain quads except at the collapsed tips, or
    **Triangles only** to split each quad along its shorter diagonal.
-2. Choose a resolution preset or **By size…**. Enter a nominal spacing in
-   metres to compute end, midbody, beam and depth strip counts. Change any
+2. Choose a resolution preset or **By size**. Enter a nominal spacing in
+   metres and choose **Calculate counts** to fill the strip counts. Change any
    count directly. The saved recipe contains the resulting counts. Diagonals
    and tapered or graded edges can be longer than the nominal spacing.
 3. Choose **Uniform** spacing or **Cosine** to cluster panels near the
-   chines and waterline. Check the target panel count before **Remesh**.
+   chines and waterline. Check the target panel count before **Generate mesh** or **Remesh**.
 4. Inspect individual panels and the **Mesh quality** tab. **Apply mesh**
    changes the current condition and keeps earlier runs in history.
-   **Cancel** discards the preview. A saved run is displayed only if its
+   Switching to Hydro and back keeps staged edits for the same condition,
+   mesh profile and retained run. **Reset** discards those edits.
+   A saved run is displayed only if its
    reconstructed hull and available lid hashes match.
 5. Edit the heading table in **Hydro** and run the study. A batch with
    inconsistent mesh identities is rejected. A successful build alone does
@@ -91,25 +98,22 @@ Both refuse to overwrite (`FileExistsError`, existing file untouched).
 Vertex order is written as stored. Normals follow the right-hand rule on that
 order. The GDF is correct for WAMIT only if the stored order is outward.
 
-## MeshDialog
+## Mesh workspaces
 
-`MeshDialog(study, pose, profile, parent=None, *, backend="software")`.
+The main window displays **Mesh** in the central workspace. The left toolbar
+and **Jobs → Manage panels…** open the same page. The active study determines
+which inputs are available.
 
-1. The preview starts as `bulker_rao.panel_body(study, pose, profile)[0]`, so the
-   loaded inclined frame is kept. The dialog never modifies `study` or `pose`.
-2. Controls: preset, end strips per end, parallel strips, beam strips, depth strips
-   and cosine grading. Editing only stages a recipe. The panel count and canonical
-   key come from `mesh_profile` and `panel_count`. Invalid recipes (limits
-   1 or more ends, parallel and depth strips, 2 or more beam strips, at most 256
-   each, at most 12,288 panels in total) show the reason and cannot be meshed.
-3. **Remesh** builds the staged recipe and validates it: panel count equals the
-   recipe, no degenerate or over-shared panels, hull normals not flagged inward.
-   On failure the last good preview stays and Apply stays off.
-4. The comparison line shows hull, lid and total counts for the original and
-   the preview.
-5. **Apply mesh** is enabled only when the preview was built from exactly the
-   current inputs and differs from the original profile. **Reset** restores
-   the original; **Cancel** discards everything.
+- **Vessel study.** `MeshWorkspace` starts with the unmeshed hull or rebuilds
+  panels at the current equilibrium. Edits change the preview until you
+  choose **Apply mesh**. Changing loading condition replaces the preview.
+- **Project.** `ProjectMeshWorkspace` offers body and sheet inspection.
+  Refinement is available for eligible bodies. The application rechecks
+  the project and running jobs before applying any change.
 
-After acceptance `.profile` (str) and `.body` (`HydroBody`) hold the applied
-result, and `applied(str)` is emitted. No solver is started.
+A vessel recipe needs at least one strip at each end, midbody and depth,
+and two across the beam. Each count is limited to 256, with at most 12,288
+panels in total. Generation checks the expected count, rejects degenerate
+panels and over-shared edges, and checks the hull orientation flag.
+A failed build leaves the last good preview visible. Applying the mesh
+updates Hydro without starting a solver.

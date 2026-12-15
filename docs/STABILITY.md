@@ -31,22 +31,27 @@ studies or back to the mechanical project, which has separate run options.
 
 ### Several headings in one run
 
-In **Hydro & RAO**, edit the **Wave heading table** (propagation degrees,
-0° up to but excluding 360°, fractions allowed, no duplicates, at most 72) with
-**Add heading**, **Remove selected**, direct cell edits or a preset (five
-headings, every 45° or every 30°). Editing the table enables **Run every
-heading in the table** automatically. Press the Run button showing the heading
-count. Each direction uses its own ANYhydro request with the usual time limit.
+Open **Hydro** from the left toolbar or the vessel workflow. The setup,
+run controls and results share the main window. **Mesh** on the left opens
+the panel manager directly. Choose the inertia source and edit the **Wave
+headings** table. Propagation angles range from 0° up to but excluding 360°.
+Use up to 72 unique headings, including fractional degrees. Double-click a
+cell, use **Add** or **Remove**, or choose a preset. Leave one row for a
+single direction.
+
+**Run all 5 headings** solves all five default rows. The button count follows
+your table. Selecting a row changes the preview and the result shown after
+the run. All rows run in order, each with its own ANYhydro time limit.
 Cancellation, failure, timeout or a refused record discards the batch.
 Only a complete, validated batch appears in the history.
 
-Select a solved row or use the **Heading** list in Hydro, RAOs or Motion to
+Select a solved row or use the **Showing** list in Hydro, RAOs or Motion to
 switch results without a rerun. **Edit headings…** returns to the table.
 Changing the table, mesh or inertia clears the active plots until you run
 again or restore a saved run. Saved vessels keep the active table, the selected heading and every
-per-heading record, rechecked on opening. With the box unticked a run uses the
-single selected heading as before, and older files open unchanged. Rerun and
-compare is exact for the whole table and names the differing heading.
+per-heading record, rechecked on opening. Older single-direction runs open
+with their one solved row. **Rerun and compare** checks the whole table
+and names the differing heading.
 
 ### Reproduce a calculation
 
@@ -73,7 +78,7 @@ The project and analytical box have separate file formats.
 
 A single file holds both current loading arrangements, the active condition,
 live setting, equilibrium and GZ samples where calculated, hydro controls,
-and completed runs for each current loading. In **Hydro & RAO**, select a
+and completed runs for each current loading. In **Hydro**, select a
 retained run to restore its heading, grid, inertia and curves. The file
 contains complex responses, mass, restoring, added mass, damping, excitation
 and diagnostics. It needs no temporary output directory. Opening checks the
@@ -107,7 +112,7 @@ over a compartment name for its dimensions. Check for overlaps yourself.
 
 Opening the example explicitly, editing it or calculating stability links the
 **Model**, **Waves** and **RAO** modes. The 3D model uses the loaded pose when
-equilibrium succeeds. Run **Hydro & RAO** or select a retained run, then
+equilibrium succeeds. Run **Hydro** or select a retained run, then
 choose a solved period in **RAO** and click **Animate response**. In **Waves**
 use **Play motion** or drag the slider through one cycle. The six readouts
 show offsets from the loaded equilibrium in metres and degrees.
@@ -150,7 +155,7 @@ the GZ curve. The example cannot verify the published peak or regulatory criteri
 
 ### Hydro & RAO
 
-Open [Panels…](PANEL_MODEL.md) to inspect, remesh, or export the current
+Open [Mesh](PANEL_MODEL.md) to inspect, remesh, or export the current
 equilibrium mesh. Use matching ANYgeometry, ANYmesher and ANYfileIO builds.
 The local example supports custom strip counts, spacing and topology.
 
@@ -158,7 +163,7 @@ The local run requires ANYhydro 0.2.3 with Capytaine 3.0 and its dependencies.
 Use the matching ANYstability build with `bulker.loading_inertia`.
 **Auto · load model** updates the three radii in metres as you edit loads.
 Choose wave propagation from +X toward +Y (180° head seas) and click
-**Run ANYhydro + RAOs** again for each new condition. Changing loads clears
+**Run** again for each new condition. Changing loads clears
 the previous curves, cancels an active solve and clears manual overrides.
 
 The auto values describe body axes through the actual CG. They are displayed

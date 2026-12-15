@@ -8,7 +8,8 @@ class VesselWorkflow(QFrame):
         ("loading", "Loading", "Edit holds, ballast tanks and fixed loads"),
         ("model", "3D model", "Inspect the current load arrangement"),
         ("stability", "Stability", "Review equilibrium and the righting lever (GZ) curve"),
-        ("hydro", "Hydro…", "Edit the heading table, choose inertia and mesh, or restore a run"),
+        ("mesh", "Mesh", "Inspect the hull and generate or refine panels"),
+        ("hydro", "Hydro", "Edit the heading table, choose inertia and mesh, or restore a run"),
         ("rao", "RAOs", "Choose a solved heading and inspect amplitude and phase for all six motions"),
         ("waves", "Motion", "Choose a heading and wave period, then play or scrub the response"),
     )
@@ -44,9 +45,8 @@ class VesselWorkflow(QFrame):
             button.setToolTip(hint)
             button.setAccessibleDescription(hint)
             button.clicked.connect(lambda checked=False, stage=key: self.go(stage))
-            if key != "hydro":
-                button.setCheckable(True)
-                self.group.addButton(button)
+            button.setCheckable(True)
+            self.group.addButton(button)
             self.buttons[key] = button
             steps.addWidget(button, 1)
         layout.addLayout(steps)
@@ -63,10 +63,6 @@ class VesselWorkflow(QFrame):
         self.next.setProperty("primary", True)
         self.next.clicked.connect(lambda: self.go(self.target))
         row.addWidget(self.next)
-        self.panels = QPushButton("Panels…")
-        self.panels.setToolTip("Balance the current condition and inspect or remesh its panels")
-        self.panels.clicked.connect(lambda: pane.hydro_dialog().open_mesh())
-        row.addWidget(self.panels)
         self.save = QPushButton("Save vessel")
         self.save.setToolTip("Save all conditions and results together (Ctrl+S)")
         self.save.clicked.connect(lambda: pane.save_vessel())
@@ -75,6 +71,7 @@ class VesselWorkflow(QFrame):
         pane.changed.connect(self.refresh)
         pane.document_changed.connect(self.refresh)
         pane.navigate.connect(self.go)
+        pane.case.currentIndexChanged.connect(self._refresh_mesh_condition)
         self.refresh()
 
     def _study_navigation(self):
@@ -97,10 +94,15 @@ class VesselWorkflow(QFrame):
         dialog.exec()
         dialog.deleteLater()
 
+    def _refresh_mesh_condition(self):
+        if self.window._mode == "mesh" and self.window._vessel_visible():
+            self.window._manage_panels()
+
     def go(self, stage):
         pane, window = self.pane, self.window
-        if stage == "hydro":
-            pane.open_hydro()
+        if stage == "mesh":
+            window._manage_panels()
+            self.refresh()
             return
         if stage in ("loading", "stability", "calculate"):
             window.open_training_bulker()
@@ -126,7 +128,7 @@ class VesselWorkflow(QFrame):
     def refresh(self):
         pane = self.pane
         mode = self.window._mode
-        if mode in ("model", "rao", "waves"):
+        if mode in ("model", "rao", "waves", "hydro", "mesh"):
             self.buttons[mode].setChecked(True)
         elif mode == "stability" and not self.buttons["stability"].isChecked():
             self.buttons["loading"].setChecked(True)
@@ -135,7 +137,10 @@ class VesselWorkflow(QFrame):
         ready = pane.result is not None and hydro is not None and hydro.response is not None
         pane.run.setVisible(pane.result is not None)
         pane.case.setEnabled(not busy)
-        self.panels.setEnabled(not busy)
+        if self.window._vessel_visible():
+            self.window._mesh_action.setEnabled(not busy)
+        self.buttons["mesh"].setEnabled(not busy)
+        self.next.setVisible(mode not in ("mesh", "hydro"))
         self.save.setEnabled(not busy)
         self.save.setText("Save vessel *" if pane._states() != pane._clean else "Save vessel")
         if busy:
@@ -152,7 +157,7 @@ class VesselWorkflow(QFrame):
                     "Stability available. Set the heading table, inertia and mesh in Hydro.")
             if mode == "waves":
                 hint = "Waves only. " + hint
-            action = "Hydro and headings…", "hydro"
+            action = "Open Hydro", "hydro"
         else:
             heading = hydro.heading.currentData()
             hint = f"RAOs at {heading}°. "
@@ -167,6 +172,10 @@ class VesselWorkflow(QFrame):
             if mode == "waves":
                 hint += "Choose a period, then play or scrub one cycle."
             action = ("Animate motion", "animate") if mode == "rao" else ("View RAOs", "rao")
+        if mode == "hydro" and not ready and not busy:
+            hint = "Set the mesh, inertia and headings. Run calculates equilibrium if needed."
+        if mode == "mesh":
+            hint = "Preview the hull and panels. Apply mesh updates Hydro for this condition."
         self.hint.setText(hint)
         self.next.setText(action[0])
         self.target = action[1]

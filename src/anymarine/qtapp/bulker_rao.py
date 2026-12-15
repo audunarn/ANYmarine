@@ -6,22 +6,23 @@ import sys
 import tempfile
 
 import numpy as np
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout,
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
+                               QProgressBar, QScrollArea, QSizePolicy, QStackedWidget, QWidget,
                                QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from ..bulker_rao import (DOFS, PERIODS, automatic_inertia, heading_spec, loading_mass,
                           panel_count, parse_headings)
 from ..rao_view import Series
 from ..services import ServiceError
-from ..vessel_file import (Condition, batch_data, response_data, run_inputs,
+from ..vessel_file import (DEFAULT_HEADINGS, Condition, batch_data, response_data, run_inputs,
                            rerun_differences)
 from .rao_panel import RaoGrid
 
 _GRID = (("surge","roll"), ("sway","pitch"), ("heave","yaw"))
 _NAMES = {180: "Head seas", 135: "Bow quarter", 90: "Beam seas", 45: "Aft quarter", 0: "Following"}
-_SINGLE = (180, 135, 90, 45, 0)
-_PRESETS = (("Five headings · 180° to 0° by 45°", _SINGLE),
+_PRESETS = (("Five headings · 180° to 0° by 45°", DEFAULT_HEADINGS),
             ("Eight headings · every 45°", tuple(range(0, 360, 45))),
             ("Twelve headings · every 30°", tuple(range(0, 360, 30))))
 
@@ -40,7 +41,59 @@ def _label(heading):
     return f"{_NAMES[heading]} · {heading}°" if heading in _NAMES else f"{heading}°"
 
 
-class HydroDialog(QDialog):
+class DirectionPreview(QWidget):
+    """Wave propagation in the vessel frame. No response data is inferred."""
+
+    def __init__(self):
+        super().__init__()
+        self.angles = ()
+        self.selected = None
+        self.setMinimumSize(270, 210)
+        self.setAccessibleName("Wave propagation directions")
+
+    def show_angles(self, angles, selected):
+        self.angles, self.selected = angles, selected
+        self.setAccessibleDescription(", ".join(f"{a}°" for a in angles))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = min(self.width() / 2 - 65, self.height() / 2 - 35)
+        p.translate(self.width() / 2, self.height() / 2)
+        p.setPen(QPen(QColor("#d6e4ed"), 1))
+        p.setBrush(QColor("#f5f9fc"))
+        p.drawEllipse(QPointF(), r, r)
+        p.drawEllipse(QPointF(), r * .66, r * .66)
+        for angle in range(0, 360, 15):
+            p.drawLine(QPointF(.93*r, 0), QPointF(r, 0))
+            p.rotate(15)
+        p.setPen(QColor("#526982"))
+        for x, y, label in ((r+32, 0, "0°  +X"), (0, -r-18, "90°  +Y"),
+                            (-r-30, 0, "180°"), (0, r+18, "270°")):
+            p.drawText(QRectF(x-32, y-12, 64, 24), Qt.AlignCenter, label)
+        # The bow points along +X. Arrows point in the direction of travel.
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#16455d"))
+        p.drawPolygon(QPolygonF([QPointF(r*x, r*y) for x, y in
+                                  ((-.43, -.09), (.27, -.09), (.45, 0), (.27, .09), (-.43, .09))]))
+        p.setBrush(QColor("#d5e9ef"))
+        for i in range(5):
+            p.drawRect(QRectF(r*(-.36+i*.13), -.055*r, .095*r, .11*r))
+        for angle in sorted(self.angles, key=lambda a: a == self.selected):
+            p.save()
+            p.rotate(-angle)
+            active = angle == self.selected
+            colour = QColor("#0867c7" if active else "#328b89")
+            p.setPen(QPen(colour, 4 if active else 2))
+            p.drawLine(QPointF(.53*r, 0), QPointF(r-8, 0))
+            p.setBrush(colour)
+            p.drawPolygon(QPolygonF([QPointF(r-11, -4), QPointF(r-2, 0), QPointF(r-11, 4)]))
+            p.restore()
+        p.end()
+
+
+class HydroWorkspace(QWidget):
     changed = Signal()
 
     def __init__(self, pane):
@@ -49,18 +102,43 @@ class HydroDialog(QDialog):
         self.process = self.response = None
         self.batch = None
         self.jobs, self.completed_rows, self.job = [], [], None
-        self.table_headings, self.table_error = _SINGLE, ""
+        self.table_headings, self.table_error = DEFAULT_HEADINGS, ""
         self._prefix = ""
-        self.setWindowTitle("Training BULKER · Hydro & RAO")
-        self.resize(970, 765)
-        layout = QVBoxLayout(self)
-        self.loading = QLabel()
-        layout.addWidget(self.loading)
-        layout.addWidget(QLabel("Illustrative hull  ·  Free floating  ·  Deep water  ·  No viscous damping  ·  8–16 s"))
+        self.setAccessibleName("Hydrodynamics workspace")
+        self.hide()  # The central stack owns visibility once this page is opened.
+        root = QHBoxLayout(self)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(10)
+        setup = QFrame()
+        setup.setObjectName("Card")
+        setup.setFixedWidth(316)
+        root.addWidget(setup)
+        left = QVBoxLayout(setup)
+        options = QScrollArea()
+        options.setWidgetResizable(True)
+        options.setFrameShape(QFrame.NoFrame)
+        options.setStyleSheet("QScrollArea {background: transparent;}")
+        left.addWidget(options, 1)
+        content = QWidget()
+        content.setStyleSheet("QWidget#hydroInputs {background: white;}")
+        content.setObjectName("hydroInputs")
+        options.setWidget(content)
+        inputs = QVBoxLayout(content)
+        inputs.setContentsMargins(2, 0, 4, 2)
+        inputs.setSpacing(6)
+        title = QLabel("Hydro setup")
+        title.setObjectName("PanelTitle")
+        inputs.addWidget(title)
+        mesh_row = QHBoxLayout()
+        inputs.addLayout(mesh_row)
+        self.panels = QPushButton("Mesh")
+        self.panels.setToolTip("Inspect, remesh or export the current hull and lid")
+        self.panels.clicked.connect(lambda: self.pane.navigate.emit("mesh"))
+        mesh_row.addWidget(self.panels)
+        bar = QHBoxLayout()
+        inputs.addLayout(bar)
         self.explanation = QLabel()
         self.explanation.setWordWrap(True)
-        layout.addWidget(self.explanation)
-        bar = QHBoxLayout()
         self.inertia_mode = QComboBox()
         self.inertia_mode.addItems(["Auto · load model", "Manual · principal axes"])
         bar.addWidget(QLabel("Inertia"))
@@ -69,31 +147,31 @@ class HydroDialog(QDialog):
         self.manual = (0., 0., 0.)
         self.radii = []
         self.radius_labels = []
-        for name in ("Roll", "Pitch", "Yaw"):
-            bar.addWidget(QLabel(name+" (m)"))
+        axes = QGridLayout()
+        inputs.addLayout(axes)
+        for col, name in enumerate(("Roll", "Pitch", "Yaw")):
+            axes.addWidget(QLabel(name+" (m)"), 0, col)
             value = QLabel()
             value.setStyleSheet("color:#006e69;font-size:16px;font-weight:600;")
             self.radius_labels.append(value)
-            bar.addWidget(value)
+            axes.addWidget(value, 1, col)
             box = QDoubleSpinBox()
             box.setAccessibleName(name + " radius of gyration in metres")
             box.setDecimals(3)
             box.setRange(0, 193)
             box.setSpecialValueText("Required")
-            box.setMinimumWidth(105)
+            box.setMinimumWidth(70)
+            box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             box.valueChanged.connect(self.invalidate)
             self.radii.append(box)
-            bar.addWidget(box)
+            axes.addWidget(box, 1, col)
         self.heading = QComboBox()
-        self.batch_on = QCheckBox("Run every heading in the table")
+        self.single_record = False
         self._fill_headings()
         self.heading.currentIndexChanged.connect(self._heading_changed)
-        bar.addWidget(QLabel("Heading"))
         self.heading.setAccessibleName("Wave heading")
-        bar.addWidget(self.heading)
-        layout.addLayout(bar)
-        heading_panel = self._heading_table()
-        bar = QHBoxLayout()
+        inputs.addWidget(self.explanation)
+        inputs.addLayout(self._heading_table(), 1)
         self.mesh = QComboBox()
         for key, name in (("original", "Original"), ("uniform", "Uniform"),
                           ("section1", "Section coarse"), ("section2", "Section medium"),
@@ -102,14 +180,11 @@ class HydroDialog(QDialog):
             self.mesh.addItem(f"{name} · {panel_count(key):,} panels", key)
         self.mesh.setCurrentIndex(self.mesh.findData("section3"))
         self.mesh.currentIndexChanged.connect(self.invalidate)
-        bar.addWidget(QLabel("Mesh"))
-        bar.addWidget(self.mesh)
+        self.mesh.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        mesh_row.addWidget(self.mesh, 1)
         self.preview = None
-        self.panels = QPushButton("Panels…")
-        self.panels.setToolTip("Inspect, remesh or export the current hull and lid")
-        self.panels.clicked.connect(self.open_mesh)
-        bar.addWidget(self.panels)
-        self.run = QPushButton("Run ANYhydro + RAOs")
+        self.run = QPushButton()
+        self.run.setToolTip("Solve and retain every heading in the table, in order")
         self.run.clicked.connect(self.start)
         self.stop = QPushButton("Cancel")
         self.stop.setEnabled(False)
@@ -117,9 +192,25 @@ class HydroDialog(QDialog):
         self.mode = QComboBox()
         self.mode.addItems(["Amplitude", "Phase"])
         self.mode.currentIndexChanged.connect(self.plot)
-        for control in (self.run, self.stop, self.mode):
-            bar.addWidget(control)
-        layout.addLayout(bar)
+        self.run.setProperty("primary", True)
+        actions = QHBoxLayout()
+        actions.addWidget(self.run, 1)
+        actions.addWidget(self.stop)
+        left.addLayout(actions)
+
+        results_card = QFrame()
+        results_card.setObjectName("Card")
+        root.addWidget(results_card, 1)
+        layout = QVBoxLayout(results_card)
+        top = QHBoxLayout()
+        title = QLabel("Hydrodynamics")
+        title.setObjectName("PanelTitle")
+        top.addWidget(title)
+        self.loading = QLabel()
+        self.loading.setWordWrap(True)
+        self.loading.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        top.addWidget(self.loading, 1)
+        layout.addLayout(top)
         self.runs, self.selected = (), -1
         self.history = QComboBox()
         self.history.currentIndexChanged.connect(self._select_run)
@@ -128,28 +219,61 @@ class HydroDialog(QDialog):
         self.history.setAccessibleName("Retained hydro run")
         results = QHBoxLayout()
         results.addWidget(QLabel("Run history"))
+        self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         results.addWidget(self.history, 1)
         self.rerun = QPushButton("Rerun and compare")
         self.rerun.setToolTip("Select a retained run to repeat stability and hydro with its exact inputs")
         self.rerun.clicked.connect(self._rerun)
         results.addWidget(self.rerun)
+        layout.addLayout(results)
+        display = QHBoxLayout()
+        display.addWidget(QLabel("Showing"))
+        display.addWidget(self.heading, 1)
+        display.addWidget(self.mode)
         self.view_rao = QPushButton("View RAOs")
         self.animate = QPushButton("Animate motion")
         for button, stage in ((self.view_rao, "rao"), (self.animate, "animate")):
-            results.addWidget(button)
+            display.addWidget(button)
             button.clicked.connect(lambda checked=False, key=stage: self._navigate(key))
         self.changed.connect(self._update_navigation)
         pane.changed.connect(self._update_navigation)
-        layout.addLayout(results)
+        layout.addLayout(display)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setStyleSheet("background:#edf4f7; color:#16455d; padding:6px; border-radius:5px;")
         layout.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
+        self.progress.hide()
+        layout.addWidget(self.progress)
         self.grid = RaoGrid()
-        charts = QHBoxLayout()
-        charts.addLayout(heading_panel)
-        charts.addWidget(self.grid, 1)
-        layout.addLayout(charts, 1)
-        layout.addWidget(QLabel("Virtual CG · global axes · propagation from +X toward +Y · unit wave amplitude · exp(−iωt) · unqualified"))
+        charts = QScrollArea()
+        charts.setFrameShape(QFrame.NoFrame)
+        charts.setWidgetResizable(True)
+        charts.setWidget(self.grid)
+        self.display = QStackedWidget()
+        self.preview_page = QWidget()
+        summary = QVBoxLayout(self.preview_page)
+        self.summary = QLabel()
+        self.summary.setAlignment(Qt.AlignCenter)
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet("font-size:16px; font-weight:600; color:#16455d;")
+        summary.addWidget(self.summary)
+        self.directions = DirectionPreview()
+        summary.addWidget(self.directions, 1)
+        caption = QLabel("Wave propagation   ·   Bow along +X   ·   Selected direction in blue")
+        caption.setAlignment(Qt.AlignCenter)
+        caption.setWordWrap(True)
+        summary.addWidget(caption)
+        self.display.addWidget(self.preview_page)
+        self.display.addWidget(charts)
+        layout.addWidget(self.display, 1)
+        assumptions = QLabel("Training hull  ·  Free floating  ·  Deep water  ·  8–16 s  ·  Unqualified")
+        assumptions.setToolTip("No viscous damping · Virtual CG · Global axes · Propagation from +X toward +Y · "
+                               "Unit wave amplitude · exp(−iωt)")
+        assumptions.setWordWrap(True)
+        layout.addWidget(assumptions)
         self.evidence = QLabel()
         self.evidence.setWordWrap(True)
         self.evidence.setOpenExternalLinks(True)
@@ -169,45 +293,61 @@ class HydroDialog(QDialog):
             self.mesh.setItemData(self.mesh.count()-1, key, Qt.ToolTipRole)
         self.mesh.setCurrentIndex(self.mesh.findData(key))
 
-    def open_mesh(self):
-        if self.process is not None or not self.pane.ensure_equilibrium():
-            return
-        study, pose, key = self.pane.study, self.pane.result, self.mesh.currentData()
-        dialog = None
-        try:
-            from .panel_model import MeshDialog
+    def mesh_workspace(self, current=None):
+        """Reuse staged edits only while the loading, recipe and retained run still match."""
+        from .panel_model import MeshWorkspace
 
-            dialog = MeshDialog(study, pose, key, self if self.isVisible() else self.pane)
-            dialog.headings = (tuple(self.controls().get("headings", (self.heading.currentData(),)))
-                               if not (self.batch_on.isChecked() and self.table_error) else ())
-            body = dialog.body
-            if self.selected >= 0:
-                saved = self.runs[self.selected]
-                sample = saved["runs"][0] if "runs" in saved else saved
-                if (sample.get("mesh") != body.mesh.mesh_hash or
-                        sample.get("lid_mesh", body.lid_mesh.mesh_hash) != body.lid_mesh.mesh_hash):
-                    raise ValueError("Rebuilt panels differ from the selected run")
-            if dialog.exec() != QDialog.Accepted:
-                return
-            if (self.process is not None or study is not self.pane.study or pose is not self.pane.result
-                    or key != self.mesh.currentData()):
-                raise ValueError("Condition changed while editing panels")
-            body = dialog.body
-            self.preview = (study, pose, dialog.profile, body.mesh.mesh_hash, body.lid_mesh.mesh_hash)
-            self._set_mesh_profile(dialog.profile)
-        except (ImportError, ValueError, RuntimeError) as exc:
-            self.status.setText(f"Panels unavailable. {exc}")
-            self.pane.status.setText(self.status.text())
-        finally:
-            if dialog is not None:
-                dialog.deleteLater()
+        pane = self.pane
+        key = self.mesh.currentData()
+        saved = self.runs[self.selected] if self.selected >= 0 else None
+        headings = () if self.table_error else self.table_headings
+        if (isinstance(current, MeshWorkspace) and current.study is pane.study
+                and current.pose is pane.result and current.source_profile == key
+                and current.source_run is saved):
+            if current.headings != headings:
+                current.solve_native.hide()
+            current.headings = headings
+            return current
+
+        def equilibrium():
+            if pane.study is not page.study or self.process is not None:
+                raise ValueError("Condition changed. Reopen Mesh.")
+            ready = pane.ensure_equilibrium()
+            # Refresh can replace the study even if the calculation was refused.
+            page.study = pane.study
+            if not ready:
+                raise ValueError(pane.status.text())
+            return pane.study, pane.result
+
+        page = MeshWorkspace(pane.study, pane.result, key, equilibrium=equilibrium)
+        page.source_run = saved
+        page.headings = headings
+        if saved is not None:
+            sample = saved["runs"][0] if "runs" in saved else saved
+            if (page.body is None or sample.get("mesh") != page.body.mesh.mesh_hash or
+                    sample.get("lid_mesh", page.body.lid_mesh.mesh_hash) != page.body.lid_mesh.mesh_hash):
+                page.deleteLater()
+                raise ValueError("Rebuilt panels differ from the selected run")
+        page.apply_requested.connect(lambda: self._apply_mesh(page))
+        return page
+
+    def _apply_mesh(self, page):
+        if (not page.isVisible() or self.process is not None or page.study is not self.pane.study
+                or page.pose is not self.pane.result
+                or page.source_profile != self.mesh.currentData() or not page.apply_button.isEnabled()):
+            page.message.setText("Condition or recipe changed. Reopen Mesh before applying.")
+            return
+        self.preview = (page.study, page.pose, page.profile, page.body.mesh.mesh_hash, page.body.lid_mesh.mesh_hash)
+        self._set_mesh_profile(page.profile)
+        page.source_profile = page.profile
+        page.source_run = self.runs[self.selected] if self.selected >= 0 else None
+        page.mark_applied()
 
     def _heading_table(self):
         column = QVBoxLayout()
-        self.batch_on.setToolTip("One Run solves every listed heading in order, one direction at a time")
-        self.batch_on.setAccessibleName("Run every heading in the table")
-        self.batch_on.toggled.connect(self._batch_toggled)
-        column.addWidget(self.batch_on)
+        title = QLabel("Wave headings")
+        title.setObjectName("PanelTitle")
+        column.addWidget(title)
         self.presets = QComboBox()
         self.presets.setAccessibleName("Heading presets")
         self.presets.addItem("Heading presets…")
@@ -225,7 +365,8 @@ class HydroDialog(QDialog):
         self.table.setHorizontalHeaderLabels(["Propagation (°)"])
         self.table.setAccessibleName("Wave heading table")
         self.table.verticalHeader().setDefaultSectionSize(24)
-        self.table.setMaximumWidth(260)
+        self.table.setMinimumHeight(157)
+        self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setToolTip("Double-click to edit degrees. Select a solved row to display its RAOs.")
         self.table.itemChanged.connect(self._table_edited)
@@ -234,17 +375,19 @@ class HydroDialog(QDialog):
         column.addWidget(self.table, 1)
         add_row = QHBoxLayout()
         add_row.addWidget(self.new_heading, 1)
-        self.add_heading = QPushButton("Add heading")
+        self.add_heading = QPushButton("Add")
+        self.add_heading.setAccessibleName("Add heading")
         self.add_heading.clicked.connect(self._add_heading)
-        self.remove_heading = QPushButton("Remove selected")
+        self.remove_heading = QPushButton("Remove")
+        self.remove_heading.setAccessibleName("Remove selected headings")
         self.remove_heading.clicked.connect(self._remove_headings)
         add_row.addWidget(self.add_heading)
+        add_row.addWidget(self.remove_heading)
         column.addLayout(add_row)
-        column.addWidget(self.remove_heading)
         return column
 
     def _table_controls(self):
-        return (self.batch_on, self.presets, self.new_heading, self.table,
+        return (self.presets, self.new_heading, self.table,
                 self.add_heading, self.remove_heading)
 
     def _set_table(self, values):
@@ -258,7 +401,7 @@ class HydroDialog(QDialog):
         return [cell.text() if cell is not None else "" for cell in cells]
 
     def _select_heading_row(self, row, *_):
-        if self.batch is not None and 0 <= row < len(self.batch):
+        if not self.table_error and not self.single_record and 0 <= row < len(self.table_headings):
             self.heading.setCurrentIndex(row)
 
     def _highlight_heading(self):
@@ -266,10 +409,10 @@ class HydroDialog(QDialog):
             self.table.setCurrentCell(self.heading.currentIndex(), 0)
 
     def _fill_headings(self, extra=None):
-        """Single mode offers the presets. Table mode offers exactly the table headings."""
+        """A single row can also be edited using the heading selector."""
         with QSignalBlocker(self.heading):
             current = self.heading.currentData()
-            values = list(self.table_headings) if self.batch_on.isChecked() else list(_SINGLE)
+            values = list(DEFAULT_HEADINGS if self.single_record else self.table_headings)
             if extra is not None and extra not in values:
                 values.append(extra)
             self.heading.clear()
@@ -279,10 +422,6 @@ class HydroDialog(QDialog):
             self.heading.setCurrentIndex(max(index, 0))
 
     def _table_edited(self, *_):
-        # Editing the table is an explicit choice to run the listed headings.
-        was_active = self.batch_on.isChecked()
-        with QSignalBlocker(self.batch_on):
-            self.batch_on.setChecked(True)
         try:
             values = parse_headings(self._table_text())
         except ValueError as error:
@@ -290,11 +429,14 @@ class HydroDialog(QDialog):
             self.invalidate()
             self._sync_run()
             return
-        changed = not was_active or values != self.table_headings or bool(self.table_error)
+        changed = values != self.table_headings or bool(self.table_error)
         self.table_error = ""
         self.table_headings = values
         if changed:
-            self._fill_headings()
+            self.single_record = len(values) == 1
+            self._fill_headings(values[0] if self.single_record else None)
+            if not self.single_record:
+                self._highlight_heading()
             self.invalidate()
         self._sync_run()
 
@@ -317,35 +459,59 @@ class HydroDialog(QDialog):
         self._set_table([t for i, t in enumerate(self._table_text()) if i not in rows])
         self._table_edited()
 
-    def _batch_toggled(self, on):
-        self._fill_headings()
-        self._sync_run()
-        self.invalidate()
-
     def _sync_run(self):
         auto = self.inertia_mode.currentIndex() == 0
-        blocked = self.batch_on.isChecked() and bool(self.table_error)
+        blocked = bool(self.table_error)
         if blocked:
             self.run.setText("Check headings")
-        elif self.batch_on.isChecked():
-            count = len(self.table_headings)
-            self.run.setText("Run 1 heading" if count == 1 else f"Run {count} headings")
         else:
-            self.run.setText("Run ANYhydro + RAOs")
+            count = len(self.table_headings)
+            self.run.setText("Run 1 heading" if count == 1 else f"Run all {count} headings")
         self.run.setEnabled(self.process is None and (not auto or self.estimate is not None)
                             and not blocked)
 
     def _heading_changed(self, _=0):
         heading = self.heading.currentData()
-        if self.batch is not None and self.process is None and heading in self.batch:
-            # Every calculated heading is already stored. Nothing is rerun or invalidated.
+        if self.table_error:
+            return
+        if self.single_record:
+            self.table_headings = (heading,)
+            self._set_table(self.table_headings)
+        else:
             self._highlight_heading()
+        if self.batch is not None and self.process is None and heading in self.batch:
             self.response = self.batch[heading]
             self._show_status(self.runs[self.selected])
             self.plot()
             self.changed.emit()
+        elif self.runs and self.single_record and self.process is None:
+            try:
+                spec = run_inputs(self.pane.study, self.controls())
+            except (ValueError, ImportError):
+                self.invalidate()
+                return
+            for index in reversed(range(len(self.runs))):
+                data = self.runs[index]
+                if data["inputs"] == spec:
+                    self.spec = spec
+                    self.selected = index
+                    self._history()
+                    self._show_result(data)
+                    self.changed.emit()
+                    return
+            self.invalidate(message=f"No matching run for {heading}°. Run this heading or select a retained run.")
         else:
             self.invalidate()
+
+    def calculated_headings(self):
+        """Return compatible directions for browsing a completed result."""
+        if self.response is None:
+            return None
+        if self.batch is not None:
+            return set(self.batch)
+        return {run["inputs"]["heading"] for run in self.runs
+                if "heading" in run["inputs"]
+                and run["inputs"] == dict(self.spec, heading=run["inputs"]["heading"])}
 
     # --- navigation ----------------------------------------------------
     def _update_navigation(self):
@@ -356,7 +522,6 @@ class HydroDialog(QDialog):
             button.setToolTip("" if enabled else "Run hydro or select a retained run first")
 
     def _navigate(self, stage):
-        self.hide()
         self.pane.navigate.emit(stage)
 
     def controls(self):
@@ -364,7 +529,7 @@ class HydroDialog(QDialog):
         c = dict(auto=auto, mesh=self.mesh.currentData(), heading=self.heading.currentData(),
                  phase=bool(self.mode.currentIndex()),
                  radii=list(self.manual) if auto else [v.value() for v in self.radii])
-        if self.batch_on.isChecked():
+        if not self.single_record:
             c["headings"] = list(self.table_headings)
         return c
 
@@ -404,14 +569,13 @@ class HydroDialog(QDialog):
     def restore(self, state):
         c = state.controls
         with QSignalBlocker(self), QSignalBlocker(self.inertia_mode), QSignalBlocker(self.mode), \
-                QSignalBlocker(self.mesh), QSignalBlocker(self.heading), \
-                QSignalBlocker(self.batch_on):
-            batch = "headings" in c
-            self.batch_on.setChecked(batch)
-            self.table_headings = tuple(c.get("headings", _SINGLE))
+                QSignalBlocker(self.mesh), QSignalBlocker(self.heading):
+            # Older single-direction records must show exactly the heading they solved.
+            self.single_record = "headings" not in c
+            self.table_headings = tuple(c.get("headings", (c["heading"],)))
             self.table_error = ""
             self._set_table(self.table_headings)
-            self._fill_headings(extra=None if batch else c["heading"])
+            self._fill_headings(extra=c["heading"] if self.single_record else None)
             self.heading.setCurrentIndex(self.heading.findData(c["heading"]))
             self._set_mesh_profile(c["mesh"])
             self.inertia_mode.setCurrentIndex(0 if c["auto"] else 1)
@@ -466,9 +630,9 @@ class HydroDialog(QDialog):
         self.estimate = None
         values = self.manual
         if auto:
-            self.explanation.setText(
-                "Estimated about the loaded CG from the illustrative hull, cargo prisms and filled tanks. "
-                "The solver uses the full tensor. Service loads are point masses.")
+            self.explanation.setText("Estimated about the loaded CG. The solver uses the full inertia tensor.")
+            self.explanation.setToolTip("Based on the illustrative hull, cargo prisms and filled tanks. "
+                                        "Service loads are point masses.")
             try:
                 self.estimate = automatic_inertia(self.pane.study)
                 values = self.estimate["radii_m"]
@@ -476,6 +640,7 @@ class HydroDialog(QDialog):
                 values = (0.,)*3
                 self.status.setText(str(exc))
         else:
+            self.explanation.setToolTip("")
             self.explanation.setText("Enter radii about the loaded CG. Manual mode assumes the ship axes are principal axes.")
         for box, label, value in zip(self.radii, self.radius_labels, values):
             box.setVisible(not auto)
@@ -485,7 +650,7 @@ class HydroDialog(QDialog):
                 box.setValue(0 if auto else value)
         self._sync_run()
 
-    def invalidate(self):
+    def invalidate(self, *_, message=None):
         s = self.pane.study
         self.loading.setText(f"Training BULKER   /   {s.case.title()}   /   {s.total.kg/1000:,.2f} t   /   KG {s.total.z:.3f} m")
         if self.process is not None:
@@ -493,8 +658,7 @@ class HydroDialog(QDialog):
         self.response = self.batch = None
         self.selected = -1
         self._history()
-        self.status.setText(self.table_error if self.batch_on.isChecked() and self.table_error
-                            else "Ready for a new calculation.")
+        self.status.setText(self.table_error or message or "Run all rows, then select a heading to see its RAOs.")
         self.plot()
         self.changed.emit()
 
@@ -505,6 +669,15 @@ class HydroDialog(QDialog):
         self._update_radii()
 
     def plot(self):
+        solved = self.response is not None
+        self.display.setCurrentIndex(1 if solved else 0)
+        if not solved:
+            values = () if self.table_error else self.table_headings
+            self.directions.show_angles(values, self.heading.currentData())
+            count = len(values)
+            noun = "heading" if count == 1 else "headings"
+            self.summary.setText(f"{count} {noun}   ×   {len(PERIODS)} periods   ·   "
+                                 f"{count*len(PERIODS)} wave cases" if count else "Check the heading table")
         self.draw_grid(self.grid, self.mode.currentIndex() == 1)
 
     def draw_grid(self, grid, phase):
@@ -556,7 +729,7 @@ class HydroDialog(QDialog):
             return
         study = self.pane.study
         try:
-            if self.batch_on.isChecked() and self.table_error:
+            if self.table_error:
                 raise ValueError(self.table_error)
             self.spec = run_inputs(study, self.controls())
             loading_mass(study, self.spec, np.eye(3), np.zeros(3))
@@ -590,6 +763,10 @@ class HydroDialog(QDialog):
         process.finished.connect(self._run_finished)
         process.errorOccurred.connect(self.error)
         heading = self.jobs[n][0]
+        self.directions.show_angles(self.table_headings, heading)
+        self.heading.setToolTip(f"Solving {heading}°. The selected result will appear after the run.")
+        self.progress.setRange(0, len(self.jobs))
+        self.progress.setValue(n)
         if len(self.jobs) > 1 or "headings" in self.spec:
             self.status.setText(f"Heading {n+1} of {len(self.jobs)} ({heading}°): "
                                 "solving radiation and diffraction for nine frequencies…")
@@ -605,7 +782,10 @@ class HydroDialog(QDialog):
                         *self._table_controls()):
             control.setEnabled(not value)
         self.stop.setEnabled(value)
+        self.progress.setVisible(value)
         if not value:
+            self.heading.setToolTip("")
+            self.directions.show_angles(self.table_headings, self.heading.currentData())
             self._sync_run()
         self.history.setEnabled(not value and bool(self.runs))
 
@@ -676,7 +856,3 @@ class HydroDialog(QDialog):
                 self._busy(False)
                 self._history()
                 self.changed.emit()
-
-    def reject(self):
-        self.cancel()
-        super().reject()

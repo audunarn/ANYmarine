@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..services import ServiceError
-from ..vessel_file import Condition, read_vessel, settings, write_vessel
+from ..vessel_file import Condition, read_vessel, table_settings, write_vessel
 
 FILTER = "ANYmarine vessel (*.anyvessel)"
 FILE_ERRORS = (OSError, ServiceError, ValueError, TypeError, KeyError, OverflowError, ImportError)
@@ -294,7 +294,7 @@ class BulkerPane(QScrollArea):
         self.live.setToolTip("Recalculate equilibrium and GZ after each load edit. Hydro runs separately.")
         self.run = QPushButton("Calculate stability")
         self.run.setObjectName("calculate")
-        self.hydro_button = QPushButton("Hydro && RAO…")
+        self.hydro_button = QPushButton("Hydro")
         self.hydro_button.clicked.connect(self.open_hydro)
         for control in (self.live, self.run, self.hydro_button):
             top.addWidget(control)
@@ -454,16 +454,15 @@ class BulkerPane(QScrollArea):
             self._refresh(True)
         return self.result is not None
 
-    def hydro_dialog(self):
+    def hydro_workspace(self):
         if self.hydro is None:
-            from .bulker_rao import HydroDialog
-            self.hydro = HydroDialog(self)
+            from .bulker_rao import HydroWorkspace
+            self.hydro = HydroWorkspace(self)
             self.hydro.changed.connect(self.changed)
         return self.hydro
 
     def open_hydro(self):
-        self.hydro_dialog().show()
-        self.hydro.raise_()
+        self.navigate.emit("hydro")
 
     def _populate(self, study):
         changed = study != self.study
@@ -506,13 +505,13 @@ class BulkerPane(QScrollArea):
         self.status.setText("Retained equilibrium and GZ · teaching model" if self.result else
                             "Choose Calculate stability or enable Live stability.")
         self._render()
-        if self.hydro or state.runs or state.controls != settings():
-            self.hydro_dialog().restore(state)
+        if self.hydro or state.runs or state.controls != table_settings():
+            self.hydro_workspace().restore(state)
 
     def save_to(self, path):
         if self._running():
             raise ValueError("Wait for hydro to finish or cancel the run before saving.")
-        if self.hydro and self.hydro.batch_on.isChecked() and self.hydro.table_error:
+        if self.hydro and self.hydro.table_error:
             raise ValueError(f"Correct the heading table before saving. {self.hydro.table_error}")
         states = self._states()
         write_vessel(path, self.study.case, self.live.isChecked(), states, self.service)

@@ -27,6 +27,8 @@ _PATHS = {
     "iso": '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     "top": '<rect x="5" y="5" width="14" height="14" rx="1.5"/><path d="M12 9v6M9 12h6"/>',
     "side": '<path d="M3 15h18"/><path d="M6 15l2-5h8l2 5"/><path d="M3 19c3-2 6-2 9 0s6 2 9 0"/>',
+    "mesh": '<path d="M3 8l9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9M7.5 5.5l9 5v9M16.5 5.5l-9 5v9M3 12.5l9 5 9-5"/>',
+    "hydro": '<path d="M3 11h18l-3 5H6zM8 11V7h8v4M3 20q3-3 6 0t6 0 6 0M12 3v4"/>',
     "model": '<path d="M3 13h18l-3 6H6z"/><path d="M8 13V8h8v5"/><path d="M11 8V5h2v3"/>',
     "rao": '<path d="M4 20V4M4 20h16"/><path d="M6 17c3-1 4-9 6-9s3 6 6 7"/>',
     "assessment": '<rect x="5" y="4" width="14" height="17" rx="1.5"/><path d="M9 4V3h6v1"/><path d="M8.5 12.5l2.2 2.2 4.8-5"/>',
